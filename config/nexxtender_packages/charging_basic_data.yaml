@@ -131,7 +131,7 @@ script:
             - lambda: |-
                 ESP_LOGD("http_event", "Sending HTTP POST charger event: %s", status_str.c_str());
             - http_request.post:
-                url: !lambda 'return (id(g_http_base_url) + "/charger/event").c_str();'
+                url: !lambda 'return (id(g_http_base_url) + "/charger/event");'
                 request_headers:
                   Content-Type: application/json
                   x-api-key: !lambda "return id(g_http_x_api_key).c_str();"
@@ -167,7 +167,7 @@ script:
                 ESP_LOGD("http_status", "Sending HTTP POST charging status: charger_id=%s, seconds=%d, energy=%.3f, status=%s, phase_count=%d",
                          charger_id.c_str(), seconds_val, energy_val, status_str.c_str(), phase_count_val);
             - http_request.post:
-                url: !lambda 'return (id(g_http_base_url) + "/charger/status").c_str();'
+                url: !lambda 'return (id(g_http_base_url) + "/charger/status");'
                 request_headers:
                   Content-Type: application/json
                   x-api-key: !lambda "return id(g_http_x_api_key).c_str();"
@@ -259,7 +259,7 @@ script:
                 }
                 ESP_LOGI("http_retry", "Sending or retrying HTTP POST with payload: %s", payload.c_str());
             - http_request.post:
-                url: !lambda 'return (id(g_http_base_url) + "/charger/session/minimal").c_str();'
+                url: !lambda 'return (id(g_http_base_url) + "/charger/session/minimal");'
                 request_headers:
                   Content-Type: application/json
                   x-api-key: !lambda "return id(g_http_x_api_key).c_str();"
@@ -276,8 +276,8 @@ script:
                 on_response:
                   then:
                     - lambda: |-
-                        ESP_LOGD("http_queue", "HTTP POST success");
-                        id(http_success) = true;
+                        ESP_LOGD("http_queue", "HTTP response %d", response->status_code);
+                        id(http_success) = response->status_code >= 200 && response->status_code < 300;
                 on_error:
                   then:
                     - lambda: |-
@@ -331,7 +331,7 @@ text_sensor:
     on_notify:
       then:
         lambda: |-
-          if (x.empty()) { return; }
+          if (x.size() < 14) { return; }
           logd_x("${device_name}_charging_basic_data", x);
 
           // Declare static variables for logging control and status change tracking
@@ -357,7 +357,7 @@ text_sensor:
               default:
                   value_string = "Unknown";
           }
-          id(g_${charging_basic_id_prefix}_discriminator) = value_string.c_str();;
+          id(g_${charging_basic_id_prefix}_discriminator) = value_string;
           id(${charging_basic_id_prefix}_discriminator).publish_state(value_string.c_str());
 
           switch (static_cast<char>(getByte(x, 3))) {
@@ -370,11 +370,14 @@ text_sensor:
                   value_string = "Charging";
                   value = 2;
                   break;
+              case 'F':
               case 'E':
                   value_string = "Fault";
                   value = 3;
                   break;
               default:
+                  return;
+              case 'A':
                   value_string = "Unplugged";
                   value = 4;
                   break;
@@ -383,7 +386,7 @@ text_sensor:
           id(g_${charging_basic_id_prefix}_status) = value_string.c_str();
           id(${charging_basic_id_prefix}_status).publish_state(value_string.c_str());
 
-          if (value_string == "Unplugged" && id(g_${charging_basic_id_prefix}_energy) > 0) {
+          if (value == 4 && last_status_id != 4 && last_status_id != 0 && id(g_${charging_basic_id_prefix}_energy) > 0) {
             ESP_LOGI("http_event", "Unplugged with energy > 0: %lu", (unsigned long) id(g_${charging_basic_id_prefix}_energy));
             id(send_charger_event).execute("UnpluggedSession");
             int end_time = id(esptime).now().timestamp;
@@ -399,8 +402,7 @@ text_sensor:
 
           id(g_${charging_basic_id_prefix}_seconds) = getUShort(x, 0);
 
-          value = getInt(x, 8);
-          id(g_${charging_basic_id_prefix}_energy) = value;
+          id(g_${charging_basic_id_prefix}_energy) = getInt(x, 8);
 
           value = getByte(x, 13);
           id(g_${charging_basic_id_prefix}_phase_count) = value;

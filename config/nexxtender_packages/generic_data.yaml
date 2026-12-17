@@ -167,28 +167,11 @@ text_sensor:
     on_notify:
       then:
         lambda: |-
-          static std::string prev_status; // Persist previous status across calls
-          logd_x("${device_name}_${generic_data_id_prefix} status", x);
-
-          std::string reversed_x(x.rbegin(), x.rend());  // Reverse the order of bytes in x
-          std::string hex_status = format_hex_pretty((uint8_t *) reversed_x.c_str(), reversed_x.length());
-
-          // Remove the period from the hexadecimal string
-          hex_status.erase(std::remove(hex_status.begin(), hex_status.end(), '.'), hex_status.end());
-
-          if (prev_status.empty()) {
-            ESP_LOGD("${device_name}_${generic_data_id_prefix} status", "First status received: %s", hex_status.c_str());
-          } else if (hex_status == prev_status && prev_status != "4003") {
-            ESP_LOGD("${device_name}_${generic_data_id_prefix} status", "Status unchanged: %s", hex_status.c_str());
-            return;
-          }
-          ESP_LOGD("${device_name}_${generic_data_id_prefix} status", "Status changed: %s -> %s", prev_status.c_str(), hex_status.c_str());
-          prev_status = hex_status; // Update stored value
-
-          // Convert hexadecimal string to integer
-          int value = std::stoi(hex_status, nullptr, 16);
+          if (x.size() != 2) return;
+          const int value = getUShort(x, 0);
+          // Repeated READY and POPPED notifications can belong to separate requests.
           id(g_${generic_data_id_prefix}_status) = value;
-          ESP_LOGD("${device_name}_generic_data", "Status received: %s (%d)", hex_status.c_str(), id(g_${generic_data_id_prefix}_status));
+          ESP_LOGD("${device_name}_generic_data", "Status received: 0x%04x", id(g_${generic_data_id_prefix}_status));
 
 
           // Switch statement to handle different cases
@@ -204,7 +187,7 @@ text_sensor:
                 return;
             case 0x4001:
                 id(${device_name}_generic_status).publish_state(std::string("Time Set READY"));
-                id(unblock_ble).execute("Time Set READY");
+
                 id(script_write_time).execute();
                 return;
             case 0x4002:
@@ -240,7 +223,6 @@ text_sensor:
                 id(${device_name}_generic_status).publish_state(std::string("Config read POPPED"));
                 id(unblock_ble).execute("Config read POPPED");
                 id(script_read_generic_data).execute();
-                id(unblock_ble).execute("Config read POPPED");
                 if (id(g_${generic_data_id_prefix}_time_synced) == false) {
                   id(script_sync_time).execute();
                 }
@@ -279,40 +261,6 @@ text_sensor:
       return id(g_${generic_data_id_prefix}_time);
 
 script:
-  - id: delay_5s
-    mode: queued
-    then:
-      - delay: 5s
-  - id: wait_for_ble
-    mode: queued
-    parameters:
-      log_message: string
-    then:
-      - lambda: |-
-          if (id(g_${generic_data_id_prefix}_ble_in_use)) { // Only log if BLE is in use
-              std::string log_copy = log_message; // Make a local copy
-              ESP_LOGI("${device_name}_generic_data", "Waiting BLE for %s", log_copy.c_str());
-              id(ble_wait_start_time) = millis(); // Store start time globally
-          } else {
-              id(ble_wait_start_time) = millis(); // Still initialize start time
-          }
-
-      - while:
-          condition:
-            lambda: |-
-              return id(g_${generic_data_id_prefix}_ble_in_use) == true &&
-                     (millis() - id(ble_wait_start_time) < 10000); // Timeout after 10s
-          then:
-            - delay: 500ms
-
-      - lambda: |-
-          std::string log_copy = log_message; // Make a local copy
-          if (id(g_${generic_data_id_prefix}_ble_in_use)) {
-              ESP_LOGW("${device_name}_generic_data", "BLE wait timeout for %s", log_copy.c_str());
-          } else {
-              id(g_${generic_data_id_prefix}_ble_in_use) = true;
-              ESP_LOGI("${device_name}_generic_data", "Blocked BLE for %s", log_copy.c_str());
-          }
   - id: unblock_ble
     parameters:
       log_message: string # Define a parameter
@@ -349,15 +297,22 @@ script:
           }
   - id: script_read_config
     then:
-      - lambda: |-
-          id(wait_for_ble).execute("script_read_config");  // Wait until ble_in_use is false
+      - &wait_for_slot
+        wait_until:
+          condition:
+            lambda: |-
+              return !id(g_${generic_data_id_prefix}_ble_in_use) ||
+                     millis() - id(ble_wait_start_time) >= 10000;
+      - &reserve_slot
+        lambda: |-
+          id(ble_wait_start_time) = millis();
+          id(g_${generic_data_id_prefix}_ble_in_use) = true;
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
           service_uuid: ${ble_uuid_receive_service}
           characteristic_uuid: ${ble_uuid_generic_command}
           value: [0x04, 0x50]
-      - lambda: |-
-          id(unblock_ble).execute("script_read_config");
+
       - delay: 5s
       - lambda: |-
           if (id(g_${generic_data_id_prefix}_status) == 0x5006) {
@@ -368,8 +323,8 @@ script:
           }
   - id: script_send_config
     then:
-      - lambda: |-
-          id(wait_for_ble).execute("script_send_config");  // Wait until ble_in_use is false
+      - *wait_for_slot
+      - *reserve_slot
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
           service_uuid: ${ble_uuid_receive_service}
@@ -377,8 +332,8 @@ script:
           value: [0x03, 0x50]
   - id: script_send_config_old
     then:
-      - lambda: |-
-          id(wait_for_ble).execute("script_send_config_old");  // Wait until ble_in_use is false
+      - *wait_for_slot
+      - *reserve_slot
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
           service_uuid: ${ble_uuid_receive_service}
@@ -386,8 +341,8 @@ script:
           value: [0x01, 0x50]
   - id: script_read_config_old
     then:
-      - lambda: |-
-          id(wait_for_ble).execute("script_read_config_old");  // Wait until ble_in_use is false
+      - *wait_for_slot
+      - *reserve_slot
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
           service_uuid: ${ble_uuid_receive_service}
@@ -395,8 +350,8 @@ script:
           value: [0x02, 0x50]
   - id: script_read_time
     then:
-      #- lambda: |-
-      #id(wait_for_ble).execute("script_read_time");  // Wait until ble_in_use is false
+      - *wait_for_slot
+      - *reserve_slot
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
           service_uuid: ${ble_uuid_receive_service}
@@ -404,16 +359,15 @@ script:
           value: [0x02, 0x40]
   - id: script_sync_time
     then:
-      - lambda: |-
-          id(wait_for_ble).execute("script_sync_time");  // Wait until ble_in_use is false
+      - *wait_for_slot
+      - *reserve_slot
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
           service_uuid: ${ble_uuid_receive_service}
           characteristic_uuid: ${ble_uuid_generic_command}
           value: [0x01, 0x40]
+      - delay: 5s
       - lambda: |-
-          id(delay_5s).execute();
-          id(unblock_ble).execute("script_sync_time");
           id(script_read_time).execute();
 
   - id: script_write_time
@@ -439,19 +393,16 @@ script:
 
   - id: script_write_cbor_config
     then:
-      - lambda: |-
-          id(wait_for_ble).execute("script_write_cbor_config");  // Wait until ble_in_use is false
-      - lambda: |-
-          std::string x = id(g_${generic_data_id_prefix}_cbor_config);
-          logd_x("${device_name}_generic_data script_write_cbor_config", x);
-          if (x.empty()) {
-            ESP_LOGW("${device_name}_generic_data", "script_write_cbor_config - Empty CBOR config, aborting write");
-            return;
-          }
-          if (!check_crc(x, x.length())) {
-            ESP_LOGD("${device_name}_generic_data", "script_write_cbor_config - Checksum CRC16 Failed");
-            return;
-          }
+      - if:
+          condition:
+            lambda: |-
+              ChargerField fields[18];
+              return !decode_config(id(g_${generic_data_id_prefix}_cbor_config), fields);
+          then:
+            - script.execute:
+                id: unblock_ble
+                log_message: "Invalid CBOR"
+            - script.stop: script_write_cbor_config
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
           service_uuid: ${ble_uuid_receive_service}
@@ -463,14 +414,18 @@ script:
 
   - id: script_write_config
     then:
+      - if:
+          condition:
+            lambda: |-
+              const auto &data = id(g_${generic_data_id_prefix}_config);
+              return data.size() != 15 || !check_crc(data, data.size());
+          then:
+            - script.execute:
+                id: unblock_ble
+                log_message: "Invalid legacy config"
+            - script.stop: script_write_config
       - lambda: |-
           std::string x = id(g_${generic_data_id_prefix}_config);
-          logd_x("${device_name}_generic_data script_write_config|start value", x);
-          if (x.empty()) { return; }
-          if (!check_crc(x, x.length())) {
-            ESP_LOGD("${device_name}_generic_data", "script_write_config - Checksum CRC16 Failed");
-            return;
-          }
           int rounded_i_max = static_cast<int>(id(g_${generic_data_id_prefix}_i_max));  // Round down to nearest integer
           int rounded_i_evse_max = static_cast<int>(id(g_${generic_data_id_prefix}_i_evse_max));  // Round down to nearest integer
           int rounded_i_min = static_cast<int>(id(g_${generic_data_id_prefix}_i_min));  // Round down to nearest integer
@@ -500,6 +455,7 @@ script:
           ESP_LOGD("${device_name}_generic_data", "Status is: 0x%x", id(g_${generic_data_id_prefix}_status));
           switch(id(g_${generic_data_id_prefix}_status)) {
             case 0x4003:
+              if (x.size() < 4) return;
               break;
             case 0x5003:
             case 0x5006:
@@ -611,43 +567,16 @@ script:
           std::string x = id(g_${generic_data_id_prefix}_cbor_config);
           logd_x("${device_name}_generic_data CBOR Config", x);
           if (x.empty()) { return; }
-          if (!check_crc(x, x.length())) {
-            ESP_LOGD("${device_name}_generic_data", "Checksum CRC16 Failed");
+          ChargerField fields[18];
+          if (!decode_config(x, fields)) {
+            ESP_LOGW("config", "Invalid or unsupported CBOR map");
             return;
           }
-
-          //Flag the config read as true
-          size_t index = 0;
-          bool found_b2 = false;
-
-          // Declare variables outside the switch-case block
           std::string value_string;
-          // Select_call
           auto select_call = id(select_mode).make_call();
-          while (index < x.length() - 1) {
-            if (x[index] == 0xB2) {
-                found_b2 = true;
-                index++; // Move to the next byte after B2
-
-                // Process the B2 map x
-                while (index < x.length() - 2) {
-                  uint8_t key = x[index++];
-                  uint8_t initial_byte = x[index++];
-                  uint8_t major_type = initial_byte >> 5;
-                  uint8_t additional_info = initial_byte & 0x1F;
-                  uint64_t value = 0;
-
-                  if (additional_info < 24) {
-                    value = initial_byte;
-                  } else if (additional_info == 24) {
-                    value = x[index];
-                    index += 1;
-                  } else if (additional_info == 25) {
-                    value = (x[index] << 8) | x[index+1];
-                    index += 2;
-                  }
-                  ESP_LOGD("${device_name}_generic_data", "B2 Map Item %d(%d): %lld [%d]", key, additional_info, value, major_type);
-
+          for (const auto &field : fields) {
+                  const auto key = field.key;
+                  const uint64_t value = field.value;
                   switch (key) {
                     case 1: // Charge Mode
                         switch (value) {
@@ -743,103 +672,22 @@ script:
                     default:
                         break;
                   }
-              }
-              break; // Exit the loop once B2 map is found
-            } else {
-                index++; // Move to the next byte
-            }
           }
 
-          if (!found_b2) {
-              ESP_LOGW("${device_name}_generic_data", "B2 map not found in the CBOR data.");
+          const float limit = id(g_${generic_data_id_prefix}_peak_consumption_limit);
+          if (!id(g_${generic_data_id_prefix}_peak_consumption_limit_set) ||
+              !(limit >= 1 && limit <= 40) || limit != static_cast<int>(limit)) return;
+          for (const auto &field : fields) {
+            if (field.key != 19 || field.value == limit) continue;
+            std::string encoded;
+            if (limit >= 24) encoded.push_back(0x18);
+            encoded.push_back(static_cast<char>(limit));
+            x.replace(field.offset, field.width, encoded);
+            add_crc_to_data(x, x.size());
+            id(g_${generic_data_id_prefix}_cbor_config) = x;
+            id(g_${generic_data_id_prefix}_cbor_config_changed) = true;
+            return;
           }
-
-          ESP_LOGD("${device_name}_generic_data", "Checking i_capacity");
-          if (id(g_${generic_data_id_prefix}_peak_consumption_limit_set) == true && id(g_${generic_data_id_prefix}_peak_consumption_limit) > 0 && id(g_${generic_data_id_prefix}_peak_consumption_limit) <= 40 && id(${generic_data_id_prefix}_i_capacity).state != id(g_${generic_data_id_prefix}_peak_consumption_limit)) {
-            // i_capacity update
-            index = 0;
-            while (index < x.length() - 1) {
-              if (x[index] == 0xB2) {
-                found_b2 = true;
-                index++;  // Move past B2 marker
-
-                // Parse the CBOR map to find key 19
-
-                while (index < x.length()) {
-                    uint8_t key = x[index];  // Read key (don't increment yet)
-
-                    if (key == 19) {  // Found key 19 (i_capacity)
-                        index++;  // Move to value descriptor
-                        uint8_t initial_byte = x[index++];
-                        uint8_t major_type = initial_byte >> 5;
-                        uint8_t additional_info = initial_byte & 0x1F;
-                        uint64_t value = 0;
-                        size_t value_index = index;  // Store position of actual value
-
-                        // Read the current value
-                        if (additional_info < 24) {
-                            value = initial_byte;  // Single-byte integer (stored inline)
-                        } else if (additional_info == 24) {
-                            value = x[index];  // One extra byte
-                            index += 1;
-                        } else if (additional_info == 25) {
-                            value = (x[index] << 8) | x[index + 1];  // Two extra bytes
-                            index += 2;
-                        }
-
-                        ESP_LOGI("${device_name}_generic_data", "Current peak consumption limit: %lluA", value);
-                        int new_value = static_cast<int>(id(g_${generic_data_id_prefix}_peak_consumption_limit));
-
-                        if (new_value < 24) {
-                            // New value fits in a single byte (0–23)
-                            if (additional_info == 24) {
-                                // Previously stored as two bytes (0x18 xx), remove extra byte
-                                x.erase(x.begin() + value_index - 1);  // Remove extra byte
-                                index -= 1;  // Adjust index after removing
-                            }
-                            x[value_index - 1] = static_cast<uint8_t>(new_value);  // Store as single byte
-                        }
-                        else {
-                            // New value needs two bytes (24–255)
-                            if (additional_info < 24) {
-                                // Previously stored as single byte, insert an extra byte
-                                x.insert(x.begin() + value_index, 0x00);
-                                index += 1;  // Adjust index after inserting
-                            }
-                            x[value_index - 1] = 0x18;  // Mark as "extra byte follows"
-                            x[value_index] = static_cast<uint8_t>(new_value);  // Store new value
-                        }
-
-                        add_crc_to_data(x, x.length());  // Update CRC
-                        logd_x("${device_name}_generic_data with new peak consumption limit", x);
-                        ESP_LOGI("${device_name}_generic_data", "New peak consumption limit: %dA", new_value);
-                        id(g_${generic_data_id_prefix}_cbor_config) = x;
-                        id(g_${generic_data_id_prefix}_cbor_config_changed) = true;
-
-                        return;  // Exit after modification
-                    } else {
-                        // Move to the next key-value pair
-                        index++;  // Move past key
-                        uint8_t initial_byte = x[index++];
-                        uint8_t additional_info = initial_byte & 0x1F;
-
-                        // Skip value bytes based on CBOR encoding
-                        if (additional_info == 24) {
-                            index += 1;
-                        } else if (additional_info == 25) {
-                            index += 2;
-                        }
-                    }
-                }
-                break;
-              } else {
-                  index++; // Move to the next byte
-              }
-            }
-          } else {
-            ESP_LOGI("${device_name}_generic_data", "No peak consumption limit to be adjusted: %f (RO value: %f)", id(g_${generic_data_id_prefix}_peak_consumption_limit), id(${generic_data_id_prefix}_i_capacity).state);
-          }
-          return;
 
 button:
   - platform: template
