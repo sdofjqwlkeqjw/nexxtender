@@ -1,0 +1,8 @@
+substitutions:
+  mqtt_broker: broker.invalid
+  mqtt_publish_enabled: "true"
+
+packages:
+  run_config: !include local.yaml
+  mqtt_config: !include mqtt/true.yaml
+  wifi_config: !include wifi.yaml

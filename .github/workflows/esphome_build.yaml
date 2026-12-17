@@ -9,12 +9,16 @@ on:
     - cron: "0 0 * * *"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref_slug }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build ESPHOME
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [nexxtender, nexxtender.mqtt, nexxtender.s3, nexxtender.s3.mqtt]
+    name: Build ${{ matrix.target }}
     runs-on: ubuntu-latest
 
     steps:
@@ -30,12 +34,7 @@ jobs:
           echo "Secrets template moved."
         working-directory: ${{ github.workspace }}
 
-      - name: Build ESPHOME az-delivery-devkit-v4
+      - name: Compile firmware
         uses: esphome/build-action@v7
         with:
-          yaml-file: config/nexxtender.github_build.yaml
-
-      - name: Build ESPHOME esp32-s3-devkitc-1
-        uses: esphome/build-action@v7
-        with:
-          yaml-file: config/nexxtender.s3.github_build.yaml
+          yaml-file: config/${{ matrix.target }}.github_build.yaml

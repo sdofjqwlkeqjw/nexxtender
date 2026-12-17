@@ -18,4 +18,4 @@ api:
   encryption:
     key: !secret esphome_api_key # Encryption key for secure API communication
   id: espapi # Unique ID for this API instance
-  reboot_timeout: 5min # Auto-reboot if API stops responding for 5 minutes
+  reboot_timeout: 0s # MQTT-only installations may never connect to the native API

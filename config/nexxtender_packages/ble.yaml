@@ -28,6 +28,8 @@ ble_client:
         - lambda: |-
             ESP_LOGD("ble_client_lambda", "Disconnected from BLE device");
             id(ble_client_connectivity).publish_state(false);
+            id(g_${generic_data_id_prefix}_ble_in_use) = false;
+            id(g_${generic_data_id_prefix}_status) = 0;
         - esp32_ble_tracker.start_scan:
     on_passkey_notification:
       then:

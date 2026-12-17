@@ -1,44 +1,42 @@
 #ifndef NEXXTENDER_UTILS_H
 #define NEXXTENDER_UTILS_H
 
-uint32_t getInt(const std::string x, int i) {
-    return (uint32_t(x[i+3]) << 24) | (uint32_t(x[i+2]) << 16) | (uint32_t(x[i+1]) << 8) | uint32_t(x[i]);
+#include <cstdint>
+#include <string>
+
+inline uint8_t getByte(const std::string &x, size_t i) {
+    return i < x.size() ? static_cast<uint8_t>(x[i]) : 0;
 }
 
-int32_t getSignedInt(const std::string x, int i) {
-    return int32_t(uint32_t(x[i+3]) << 24) |
-           (uint32_t(x[i+2]) << 16) |
-           (uint32_t(x[i+1]) << 8) |
-           uint32_t(x[i]);
+inline uint16_t getUShort(const std::string &x, size_t i) {
+    if (i >= x.size() || x.size() - i < 2) return 0;
+    return getByte(x, i) | (getByte(x, i + 1) << 8);
 }
 
-int16_t getByte(const std::string x, int i) {
-    return x[i] & 0xFF;
+inline uint32_t getInt(const std::string &x, size_t i) {
+    if (i >= x.size() || x.size() - i < 4) return 0;
+    return getUShort(x, i) | (uint32_t(getUShort(x, i + 2)) << 16);
 }
 
-int16_t getShort(const std::string x, int i) {
-    return (int16_t(x[i+1]) << 8) | int16_t(x[i]);
+inline int32_t getSignedInt(const std::string &x, size_t i) {
+    return static_cast<int32_t>(getInt(x, i));
 }
 
-uint16_t getUShort(const std::string x, int i) {
-    return (uint16_t(x[i+1]) << 8) | uint16_t(x[i]);
+inline int16_t getShort(const std::string &x, size_t i) {
+    return static_cast<int16_t>(getUShort(x, i));
 }
 
-int8_t getInt8(const std::string x, int i) {
-    uint8_t byte = x[i];
-    if (byte & 0x80) {
-        return static_cast<int8_t>(byte) | 0xFF00;
-    } else {
-        return static_cast<int8_t>(byte);
-    }
+inline int8_t getInt8(const std::string &x, size_t i) {
+    return static_cast<int8_t>(getByte(x, i));
 }
 
-uint16_t crc16(const std::string data, size_t length) {
+uint16_t crc16(const std::string &data, size_t length) {
+    if (length > data.size()) return 0;
     uint16_t crc = 0xFFFF;
     const uint16_t polynomial = 0xA001;
 
     for (size_t i = 0; i < length; ++i) {
-        crc ^= static_cast<uint16_t>(data[i]);
+        crc ^= getByte(data, i);
         for (size_t j = 0; j < 8; ++j) {
             if ((crc & 0x0001) != 0) {
                 crc = (crc >> 1) ^ polynomial;
@@ -51,6 +49,7 @@ uint16_t crc16(const std::string data, size_t length) {
 }
 
 void add_crc_to_data(std::string& data, size_t length) {
+    if (length < 2 || length > data.size()) return;
     // Calculate CRC for the original data excluding the last two bytes
     uint16_t crc = crc16(data, length - 2);
 
@@ -60,16 +59,57 @@ void add_crc_to_data(std::string& data, size_t length) {
 }
 
 bool check_crc(const std::string& data, size_t length) {
+    if (length < 2 || length > data.size()) return false;
     // Calculate CRC for the original data excluding the last two bytes
     uint16_t calculated_crc = crc16(data, length - 2);
 
     // Extract the CRC bytes from the data array
-    uint16_t received_crc = (data[length - 1] << 8) | data[length - 2];
+    uint16_t received_crc = getUShort(data, length - 2);
 
     ESP_LOGD("check_crc", "Checksum Check: received: %d, calculated: %d", received_crc, calculated_crc);
 
     // Compare the calculated CRC with the received CRC
     return calculated_crc == received_crc;
+}
+
+// The charger embeds a B2 map (18 scalar entries) before the CRC.
+struct ChargerField {
+    uint8_t key;
+    uint32_t value;
+    size_t offset;
+    size_t width;
+};
+
+inline bool decode_config(const std::string &data, ChargerField (&fields)[18]) {
+    if (!check_crc(data, data.size())) return false;
+    const size_t end = data.size() - 2;
+    size_t pos = data.find(static_cast<char>(0xB2));
+    if (pos >= end) return false;
+    ++pos;
+    uint32_t seen = 0;
+    for (auto &field : fields) {
+        if (end - pos < 2) return false;
+        field.key = getByte(data, pos++);
+        if (field.key >= 24 || (seen & (1u << field.key))) return false;
+        seen |= 1u << field.key;
+        field.offset = pos;
+        const auto tag = getByte(data, pos++);
+        if (tag < 24) {
+            field.value = tag;
+        } else if (tag <= 26) {
+            const size_t count = 1u << (tag - 24);
+            if (end - pos < count) return false;
+            field.value = 0;
+            for (size_t i = 0; i < count; ++i)
+                field.value = (field.value << 8) | getByte(data, pos++);
+        } else if ((tag == 0xf4 || tag == 0xf5) && field.key != 19) {
+            field.value = tag == 0xf5;
+        } else {
+            return false;
+        }
+        field.width = pos - field.offset;
+    }
+    return true;
 }
 
 std::string getTimeString(int minutes) {
