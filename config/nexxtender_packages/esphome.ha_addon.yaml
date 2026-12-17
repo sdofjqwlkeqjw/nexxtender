@@ -3,4 +3,4 @@ esphome:
   name: ${device_name}
   friendly_name: ${friendly_name}
   includes:
-    - /data/packages/fe6cda15/config/nexxtender_packages/nexxtender.h
+    - /data/packages/8fa7501c/config/nexxtender_packages/nexxtender.h
