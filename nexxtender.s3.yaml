@@ -1,6 +1,6 @@
 packages:
   nexxtender:
-    url: https://github.com/geertmeersman/nexxtender
+    url: https://github.com/sdofjqwlkeqjw/nexxtender
     files: [
         config/ha_addon.yaml, # how you run esphome: ha_addon, docker, local
         config/s3.yaml, # if you have an ESP32 S3 board (optional line)

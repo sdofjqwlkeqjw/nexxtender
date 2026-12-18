@@ -1,6 +1,6 @@
 packages:
   nexxtender:
-    url: https://github.com/geertmeersman/nexxtender
+    url: https://github.com/sdofjqwlkeqjw/nexxtender
     files: [
         config/ha_addon.yaml, # how you run esphome: ha_addon, docker, local,
         config/mqtt/false.yaml, # mqtt config: true.yaml or false.yaml

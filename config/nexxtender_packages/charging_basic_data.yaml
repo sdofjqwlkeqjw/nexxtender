@@ -332,6 +332,8 @@ text_sensor:
       then:
         lambda: |-
           if (x.size() < 14) { return; }
+          const auto pilot = getByte(x, 3);
+          if (pilot < 'A' || pilot > 'F') return;
           logd_x("${device_name}_charging_basic_data", x);
 
           // Declare static variables for logging control and status change tracking
@@ -358,9 +360,9 @@ text_sensor:
                   value_string = "Unknown";
           }
           id(g_${charging_basic_id_prefix}_discriminator) = value_string;
-          id(${charging_basic_id_prefix}_discriminator).publish_state(value_string.c_str());
+          publish_if_changed(id(${charging_basic_id_prefix}_discriminator), value_string);
 
-          switch (static_cast<char>(getByte(x, 3))) {
+          switch (pilot) {
               case 'B':
                   value_string = "Plugged";
                   value = 1;
@@ -384,7 +386,7 @@ text_sensor:
           }
           id(g_${charging_basic_id_prefix}_status_id) = value;
           id(g_${charging_basic_id_prefix}_status) = value_string.c_str();
-          id(${charging_basic_id_prefix}_status).publish_state(value_string.c_str());
+          publish_if_changed(id(${charging_basic_id_prefix}_status), value_string);
 
           if (value == 4 && last_status_id != 4 && last_status_id != 0 && id(g_${charging_basic_id_prefix}_energy) > 0) {
             ESP_LOGI("http_event", "Unplugged with energy > 0: %lu", (unsigned long) id(g_${charging_basic_id_prefix}_energy));
@@ -406,7 +408,7 @@ text_sensor:
 
           value = getByte(x, 13);
           id(g_${charging_basic_id_prefix}_phase_count) = value;
-          id(${charging_basic_id_prefix}_phase_count).publish_state(value);
+          publish_if_changed(id(${charging_basic_id_prefix}_phase_count), value);
 
           // Only log once every 60 seconds
           if (now - last_log_time >= 60000) {

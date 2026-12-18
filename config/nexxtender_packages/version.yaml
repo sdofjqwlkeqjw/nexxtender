@@ -4,5 +4,6 @@ text_sensor:
     id: nexxtender_code_version
     icon: mdi:file-certificate
     entity_category: diagnostic
+    update_interval: 5min
     lambda: |-
       return {"v6.0.1"};

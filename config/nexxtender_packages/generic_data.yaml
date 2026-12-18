@@ -13,17 +13,16 @@ substitutions:
   slider_min_offloading_minimum: "6"
 
 globals:
-  - id: ble_wait_start_time
-    type: uint32_t
-    restore_value: no
+  - id: pending_charge_command
+    type: uint8_t
+    initial_value: "0"
+  - id: expected_ble_reply
+    type: uint16_t
     initial_value: "0"
   - id: g_${generic_data_id_prefix}_config_init
     type: bool
     initial_value: "false"
   - id: g_${generic_data_id_prefix}_time_synced
-    type: bool
-    initial_value: "false"
-  - id: g_${generic_data_id_prefix}_ble_in_use
     type: bool
     initial_value: "false"
   - id: g_${generic_data_id_prefix}_cbor_config_changed
@@ -153,7 +152,7 @@ text_sensor:
     name: "${prefix_text_sensor}Generic Status"
     id: ${device_name}_generic_status
     icon: mdi:information-box
-    update_interval: ${generic_data_update_interval}
+    update_interval: 5min
     entity_category: diagnostic
   - platform: ble_client
     id: ${device_name}_generic_status_internal
@@ -169,7 +168,13 @@ text_sensor:
         lambda: |-
           if (x.size() != 2) return;
           const int value = getUShort(x, 0);
-          // Repeated READY and POPPED notifications can belong to separate requests.
+          // Never let a stale READY trigger a second data write or a late
+          // response complete a different transaction.
+          if ((value >> 8) == 0x40 || (value >> 8) == 0x50) {
+            if (value != id(expected_ble_reply)) return;
+            if (value == 0x4001 || value == 0x5001 || value == 0x5004)
+              id(expected_ble_reply) = value + 1;
+          }
           id(g_${generic_data_id_prefix}_status) = value;
           ESP_LOGD("${device_name}_generic_data", "Status received: 0x%04x", id(g_${generic_data_id_prefix}_status));
 
@@ -177,50 +182,50 @@ text_sensor:
           // Switch statement to handle different cases
           switch(value) {
             case 0x0001:
-                id(${device_name}_generic_status).publish_state(std::string("Unlocked"));
+                publish_if_changed(id(${device_name}_generic_status), std::string("Unlocked"));
                 return;
             case 0x0002:
-                id(${device_name}_generic_status).publish_state(std::string("Unlocked force max"));
+                publish_if_changed(id(${device_name}_generic_status), std::string("Unlocked force max"));
                 return;
             case 0x0003:
-                id(${device_name}_generic_status).publish_state(std::string("Unlocked force eco"));
+                publish_if_changed(id(${device_name}_generic_status), std::string("Unlocked force eco"));
                 return;
             case 0x4001:
-                id(${device_name}_generic_status).publish_state(std::string("Time Set READY"));
+                publish_if_changed(id(${device_name}_generic_status), std::string("Time Set READY"));
 
                 id(script_write_time).execute();
                 return;
             case 0x4002:
-                id(${device_name}_generic_status).publish_state(std::string("Time Set SUCCESS"));
+                publish_if_changed(id(${device_name}_generic_status), std::string("Time Set SUCCESS"));
+                id(g_${generic_data_id_prefix}_time_synced) = true;
                 id(unblock_ble).execute("Time Set SUCCESS");
+                id(script_read_time).execute();
                 return;
             case 0x4003:
-                id(${device_name}_generic_status).publish_state(std::string("Time read POPPED"));
+                publish_if_changed(id(${device_name}_generic_status), std::string("Time read POPPED"));
                 id(unblock_ble).execute("Time read POPPED");
                 id(script_read_generic_data).execute();
                 return;
             case 0x5001:
-                id(${device_name}_generic_status).publish_state(std::string("Config Set READY"));
+                publish_if_changed(id(${device_name}_generic_status), std::string("Config Set READY"));
                 ESP_LOGD("I_EVSE_MAX", "%f", id(g_${generic_data_id_prefix}_i_evse_max));
                 ESP_LOGD("CHARGE_MODE", "%d", id(g_${generic_data_id_prefix}_charge_mode));
                 ESP_LOGD("I_MIN", "%f", id(g_${generic_data_id_prefix}_i_min));
                 id(script_write_config).execute();
-                //id(unblock_ble).execute("Config Set READY");//keep blocked as we need the confirmation
                 return;
             case 0x5004:
-                id(${device_name}_generic_status).publish_state(std::string("Config Set CBOR READY"));
+                publish_if_changed(id(${device_name}_generic_status), std::string("Config Set CBOR READY"));
                 id(script_write_cbor_config).execute();
-                //id(unblock_ble).execute("Config Set CBOR READY"); //keep blocked as we need the confirmation
                 return;
             case 0x5002:
             case 0x5005:
-                id(${device_name}_generic_status).publish_state(std::string("Config write SUCCESS"));
+                publish_if_changed(id(${device_name}_generic_status), std::string("Config write SUCCESS"));
                 id(unblock_ble).execute("Config write SUCCESS");
                 id(script_read_cbor_config).execute();
                 return;
             case 0x5003:
             case 0x5006:
-                id(${device_name}_generic_status).publish_state(std::string("Config read POPPED"));
+                publish_if_changed(id(${device_name}_generic_status), std::string("Config read POPPED"));
                 id(unblock_ble).execute("Config read POPPED");
                 id(script_read_generic_data).execute();
                 if (id(g_${generic_data_id_prefix}_time_synced) == false) {
@@ -233,7 +238,7 @@ text_sensor:
                 }
                 return;
             default:
-                id(${device_name}_generic_status).publish_state(std::string("UNKNOWN"));
+                publish_if_changed(id(${device_name}_generic_status), std::string("UNKNOWN"));
                 //id(script_read_generic_data).execute(); //TODO leave it?
                 return;
           }
@@ -255,7 +260,7 @@ text_sensor:
     name: "${prefix_text_sensor}Nexxtender Time"
     id: ${generic_data_id_prefix}_human_time
     icon: "mdi:clock-time-four"
-    update_interval: ${generic_data_update_interval}
+    update_interval: 5min
     entity_category: diagnostic
     lambda: |-
       return id(g_${generic_data_id_prefix}_time);
@@ -267,7 +272,7 @@ script:
     then:
       - lambda: |-
           ESP_LOGI("${device_name}_generic_data", "Unblocking BLE for %s", log_message.c_str());
-          id(g_${generic_data_id_prefix}_ble_in_use) = false;
+          id(expected_ble_reply) = 0;
   - id: switch_charger_mode
     then:
       - lambda: |-
@@ -295,80 +300,98 @@ script:
             select_call.set_option(value_string.c_str());
             select_call.perform();
           }
+  # One writer for the command characteristic. Keep READY/data/SUCCESS
+  # together and bound outstanding work if the charger stops responding.
+  - id: ble_transaction
+    mode: queued
+    max_runs: 8
+    parameters:
+      command: int
+      reply: int
+    then:
+      - if:
+          condition:
+            lambda: return command != 0 && id(ble_client_connectivity).state;
+          then:
+            - lambda: id(expected_ble_reply) = reply;
+            - ble_client.ble_write:
+                id: ${device_name}_ble_client_id
+                service_uuid: ${ble_uuid_receive_service}
+                characteristic_uuid: ${ble_uuid_generic_command}
+                value: !lambda |-
+                  return std::vector<uint8_t>{uint8_t(command), uint8_t(command >> 8)};
+            - wait_until:
+                condition:
+                  lambda: return id(expected_ble_reply) == 0;
+                timeout: 10s
+            - lambda: |-
+                if (id(expected_ble_reply) != 0) {
+                  ESP_LOGW("ble", "Timeout waiting for 0x%04x", id(expected_ble_reply));
+                  id(expected_ble_reply) = 0;
+                  if (command == 0x5004) id(script_read_config_old).execute();
+                }
+
+      # Drain the most recent button request before the next queued config
+      # operation. A pending stop supersedes an unsent start.
+      - while:
+          condition:
+            lambda: return id(ble_client_connectivity).state && id(pending_charge_command) != 0;
+          then:
+            - ble_client.ble_write:
+                id: ${device_name}_ble_client_id
+                service_uuid: ${ble_uuid_receive_service}
+                characteristic_uuid: ${ble_uuid_generic_command}
+                value: !lambda |-
+                  const uint8_t op = id(pending_charge_command);
+                  id(pending_charge_command) = 0;
+                  return std::vector<uint8_t>{op, 0};
+
+  - id: request_charge_command
+    parameters:
+      op: int
+    then:
+      - lambda: |-
+          if (!id(ble_client_connectivity).state) return;
+          if (id(pending_charge_command) == 0x06) return;
+          id(pending_charge_command) = op;
+          if (!id(ble_transaction).is_running()) id(ble_transaction).execute(0, 0);
+
   - id: script_read_config
     then:
-      - &wait_for_slot
-        wait_until:
-          condition:
-            lambda: |-
-              return !id(g_${generic_data_id_prefix}_ble_in_use) ||
-                     millis() - id(ble_wait_start_time) >= 10000;
-      - &reserve_slot
-        lambda: |-
-          id(ble_wait_start_time) = millis();
-          id(g_${generic_data_id_prefix}_ble_in_use) = true;
-      - ble_client.ble_write:
-          id: ${device_name}_ble_client_id
-          service_uuid: ${ble_uuid_receive_service}
-          characteristic_uuid: ${ble_uuid_generic_command}
-          value: [0x04, 0x50]
-
-      - delay: 5s
-      - lambda: |-
-          if (id(g_${generic_data_id_prefix}_status) == 0x5006) {
-            ESP_LOGD("${device_name}_generic_data", "script_read_config status is OK: 0x%x", id(g_${generic_data_id_prefix}_status));
-          } else {
-            ESP_LOGD("${device_name}_generic_data", "script_read_config status is NOK, let's read old config!: 0x%x", id(g_${generic_data_id_prefix}_status));
-            id(script_read_config_old).execute();
-          }
+      - script.execute:
+          id: ble_transaction
+          command: 0x5004
+          reply: 0x5006
   - id: script_send_config
     then:
-      - *wait_for_slot
-      - *reserve_slot
-      - ble_client.ble_write:
-          id: ${device_name}_ble_client_id
-          service_uuid: ${ble_uuid_receive_service}
-          characteristic_uuid: ${ble_uuid_generic_command}
-          value: [0x03, 0x50]
+      - script.execute:
+          id: ble_transaction
+          command: 0x5003
+          reply: 0x5004
   - id: script_send_config_old
     then:
-      - *wait_for_slot
-      - *reserve_slot
-      - ble_client.ble_write:
-          id: ${device_name}_ble_client_id
-          service_uuid: ${ble_uuid_receive_service}
-          characteristic_uuid: ${ble_uuid_generic_command}
-          value: [0x01, 0x50]
+      - script.execute:
+          id: ble_transaction
+          command: 0x5001
+          reply: 0x5001
   - id: script_read_config_old
     then:
-      - *wait_for_slot
-      - *reserve_slot
-      - ble_client.ble_write:
-          id: ${device_name}_ble_client_id
-          service_uuid: ${ble_uuid_receive_service}
-          characteristic_uuid: ${ble_uuid_generic_command}
-          value: [0x02, 0x50]
+      - script.execute:
+          id: ble_transaction
+          command: 0x5002
+          reply: 0x5003
   - id: script_read_time
     then:
-      - *wait_for_slot
-      - *reserve_slot
-      - ble_client.ble_write:
-          id: ${device_name}_ble_client_id
-          service_uuid: ${ble_uuid_receive_service}
-          characteristic_uuid: ${ble_uuid_generic_command}
-          value: [0x02, 0x40]
+      - script.execute:
+          id: ble_transaction
+          command: 0x4002
+          reply: 0x4003
   - id: script_sync_time
     then:
-      - *wait_for_slot
-      - *reserve_slot
-      - ble_client.ble_write:
-          id: ${device_name}_ble_client_id
-          service_uuid: ${ble_uuid_receive_service}
-          characteristic_uuid: ${ble_uuid_generic_command}
-          value: [0x01, 0x40]
-      - delay: 5s
-      - lambda: |-
-          id(script_read_time).execute();
+      - script.execute:
+          id: ble_transaction
+          command: 0x4001
+          reply: 0x4001
 
   - id: script_write_time
     then:
@@ -388,8 +411,7 @@ script:
             // Convert the byte array into a vector
             std::vector<uint8_t> epoch_time_vector(epoch_time_bytes.begin(), epoch_time_bytes.end());
             return epoch_time_vector;
-      - lambda: |-
-          id(g_${generic_data_id_prefix}_time_synced) = true;
+
 
   - id: script_write_cbor_config
     then:
@@ -507,12 +529,12 @@ script:
               id(g_${generic_data_id_prefix}_config) = x;
               std::string value_string;
               int value;
-              id(${generic_data_id_prefix}_i_max).publish_state(getInt8(x, 0));
+              publish_if_changed(id(${generic_data_id_prefix}_i_max), getInt8(x, 0));
               id(g_${generic_data_id_prefix}_i_max) = getInt8(x, 0);
-              id(max_available_capacity).publish_state(getInt8(x, 0));
-              id(${generic_data_id_prefix}_i_evse_max).publish_state(getInt8(x, 1));
+              publish_if_changed(id(max_available_capacity), getInt8(x, 0));
+              publish_if_changed(id(${generic_data_id_prefix}_i_evse_max), getInt8(x, 1));
               id(g_${generic_data_id_prefix}_i_evse_max) = getInt8(x, 1);
-              id(max_charging_speed).publish_state(getInt8(x, 1));
+              publish_if_changed(id(max_charging_speed), getInt8(x, 1));
               value = getInt8(x, 2);
               switch (value) {
                   case 0:
@@ -530,11 +552,14 @@ script:
                   default:
                       value_string = "unknown";
               }
-              auto select_call = id(select_mode).make_call();
-              select_call.set_option(value_string.c_str());
-              select_call.perform();
-              id(${generic_data_id_prefix}_charge_mode).publish_state(value_string.c_str());
-              id(${generic_data_id_prefix}_i_min).publish_state(getInt8(x, 3));
+              // Device readback must not trigger another configuration write.
+              if (value_string != "unknown") {
+                id(g_${generic_data_id_prefix}_charge_mode) = value;
+                if (id(select_mode).current_option() != value_string)
+                  id(select_mode).publish_state(value_string);
+              }
+              publish_if_changed(id(${generic_data_id_prefix}_charge_mode), value_string);
+              publish_if_changed(id(${generic_data_id_prefix}_i_min), getInt8(x, 3));
               id(g_${generic_data_id_prefix}_i_min) = getInt8(x, 3);
               value = (3 & getInt8(x, 4)) >> 1;
               switch (value) {
@@ -547,7 +572,7 @@ script:
                   default:
                       value_string = "unknown";
               }
-              id(${generic_data_id_prefix}_connection_type).publish_state(value_string.c_str());
+              publish_if_changed(id(${generic_data_id_prefix}_connection_type), value_string);
               id(g_${generic_data_id_prefix}_week_start) = getTimeString(getShort(x, 5));
               id(g_${generic_data_id_prefix}_week_end) = getTimeString(getShort(x, 7));
               id(g_${generic_data_id_prefix}_weekend_start) = getTimeString(getShort(x, 9));
@@ -573,7 +598,6 @@ script:
             return;
           }
           std::string value_string;
-          auto select_call = id(select_mode).make_call();
           for (const auto &field : fields) {
                   const auto key = field.key;
                   const uint64_t value = field.value;
@@ -595,27 +619,31 @@ script:
                             default:
                                 value_string = "unknown";
                         }
-                        id(${generic_data_id_prefix}_charge_mode).publish_state(value_string.c_str());
-                        select_call.set_option(value_string.c_str());
-                        select_call.perform();
+                        publish_if_changed(id(${generic_data_id_prefix}_charge_mode), value_string);
+                        // Device readback must not trigger another configuration write.
+                        if (value_string != "unknown") {
+                          id(g_${generic_data_id_prefix}_charge_mode) = value;
+                          if (id(select_mode).current_option() != value_string)
+                            id(select_mode).publish_state(value_string);
+                        }
                         break;
                     case 2: //modbusSlaveAddress(2)
                         break;
                     case 3: //cycleRate(3)
                         break;
                     case 4: //iMax(4), 16 (max beschikbare capaciteit)
-                        id(${generic_data_id_prefix}_i_max).publish_state(value);
+                        publish_if_changed(id(${generic_data_id_prefix}_i_max), value);
                         break;
                     case 5: //iEvseMax(5), 16 (maximale laadsnelheid auto)
-                        id(${generic_data_id_prefix}_i_evse_max).publish_state(value);
-                        id(max_charging_speed).publish_state(value);
+                        publish_if_changed(id(${generic_data_id_prefix}_i_evse_max), value);
+                        publish_if_changed(id(max_charging_speed), value);
                         break;
                     case 6: //iEvseMin(6), 6 (minimale laadsnelheid auto)
-                        id(${generic_data_id_prefix}_i_evse_min).publish_state(value);
+                        publish_if_changed(id(${generic_data_id_prefix}_i_evse_min), value);
                         break;
                     case 7: //iLevel1(7), 6 (offloading minimum?)
-                        id(${generic_data_id_prefix}_i_min).publish_state(value);
-                        id(offloading_minimum).publish_state(value);
+                        publish_if_changed(id(${generic_data_id_prefix}_i_min), value);
+                        publish_if_changed(id(offloading_minimum), value);
                         break;
                     case 8: //solarMode(8), 0
                         break;
@@ -630,10 +658,10 @@ script:
                             default:
                                 value_string = "unknown";
                         }
-                        id(${generic_data_id_prefix}_connection_type).publish_state(value_string.c_str());
+                        publish_if_changed(id(${generic_data_id_prefix}_connection_type), value_string);
                         break;
                     case 10: //chargingPhases(10), 3
-                        id(${generic_data_id_prefix}_charging_phases).publish_state(value);
+                        publish_if_changed(id(${generic_data_id_prefix}_charging_phases), value);
                         break;
                     case 11: //blePin(11),
                         break;
@@ -660,14 +688,14 @@ script:
                     case 18: //externalRegulation(18), 0
                         break;
                     case 19: //iCapacity(19); 16/15
-                        id(${generic_data_id_prefix}_i_capacity).publish_state(value);
+                        publish_if_changed(id(${generic_data_id_prefix}_i_capacity), value);
                         if (id(g_${generic_data_id_prefix}_peak_consumption_limit) < 1) {
                           id(g_${generic_data_id_prefix}_peak_consumption_limit) = value;
                         }
                         if (id(g_${generic_data_id_prefix}_peak_consumption_limit_set) == true && id(g_${generic_data_id_prefix}_peak_consumption_limit) > 0 && id(g_${generic_data_id_prefix}_peak_consumption_limit) <= 40 && id(${generic_data_id_prefix}_i_capacity).state != id(g_${generic_data_id_prefix}_peak_consumption_limit)) {
                           ESP_LOGD("${device_name}_generic_data", "Peak consumption limit to be set, not updating slider yet");
                         } else {
-                          id(peak_consumption_limit).publish_state(value);
+                          publish_if_changed(id(peak_consumption_limit), value);
                         }
                     default:
                         break;
@@ -701,47 +729,37 @@ button:
     name: "${prefix_button}Start Charge Default"
     icon: mdi:alpha-d-circle-outline
     on_press:
-      - ble_client.ble_write:
-          id: ${device_name}_ble_client_id
-          service_uuid: ${ble_uuid_receive_service}
-          characteristic_uuid: ${ble_uuid_generic_command}
-          value: [0x01, 0x00]
+      - script.execute:
+          id: request_charge_command
+          op: 0x01
   - platform: template
     name: "${prefix_button}Start Charge Max"
     icon: mdi:alpha-m-circle-outline
     on_press:
-      - ble_client.ble_write:
-          id: ${device_name}_ble_client_id
-          service_uuid: ${ble_uuid_receive_service}
-          characteristic_uuid: ${ble_uuid_generic_command}
-          value: [0x02, 0x00]
+      - script.execute:
+          id: request_charge_command
+          op: 0x02
   - platform: template
     name: "${prefix_button}Start Charge Auto"
     icon: mdi:alpha-a-circle-outline
     on_press:
-      - ble_client.ble_write:
-          id: ${device_name}_ble_client_id
-          service_uuid: ${ble_uuid_receive_service}
-          characteristic_uuid: ${ble_uuid_generic_command}
-          value: [0x03, 0x00]
+      - script.execute:
+          id: request_charge_command
+          op: 0x03
   - platform: template
     name: "${prefix_button}Start Charge Eco"
     icon: mdi:alpha-e-circle-outline
     on_press:
-      - ble_client.ble_write:
-          id: ${device_name}_ble_client_id
-          service_uuid: ${ble_uuid_receive_service}
-          characteristic_uuid: ${ble_uuid_generic_command}
-          value: [0x04, 0x00]
+      - script.execute:
+          id: request_charge_command
+          op: 0x04
   - platform: template
     name: "${prefix_button}Stop Charging"
     icon: mdi:stop-circle-outline
     on_press:
-      - ble_client.ble_write:
-          id: ${device_name}_ble_client_id
-          service_uuid: ${ble_uuid_receive_service}
-          characteristic_uuid: ${ble_uuid_generic_command}
-          value: [0x06, 0x00]
+      - script.execute:
+          id: request_charge_command
+          op: 0x06
   - platform: template
     name: ${prefix_button}Read time
     icon: mdi:clock-time-eight-outline

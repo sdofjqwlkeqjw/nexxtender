@@ -1,5 +1,5 @@
 substitutions:
-  diagnostics_update_interval: 60s
+  diagnostics_update_interval: 5min
 
 # ----------------------------------------------------------------
 # Global variables
@@ -41,6 +41,7 @@ sensor:
   - platform: template
     name: ${prefix_sensor}Boot counter
     id: bootcounter
+    update_interval: ${diagnostics_update_interval}
     accuracy_decimals: 0
     lambda: |-
       return (id(boot_counter));
@@ -57,7 +58,7 @@ sensor:
         - text_sensor.template.publish:
             id: uptime_human
             state: !lambda |-
-              int seconds = round(id(uptime_sensor).raw_state);
+              int seconds = round(x);
               int days = seconds / (24 * 3600);
               seconds = seconds % (24 * 3600);
               int hours = seconds / 3600;
@@ -65,11 +66,11 @@ sensor:
               int minutes = seconds /  60;
               seconds = seconds % 60;
               return (
-                (days ? std::string(days) + "d " : "") +
-                (hours ? std::string(hours) + "h " : "") +
-                (minutes ? std::string(minutes) + "m " : "") +
-                (std::string(seconds) + "s")
-              ).c_str();
+                (days ? std::to_string(days) + "d " : "") +
+                (hours ? std::to_string(hours) + "h " : "") +
+                (minutes ? std::to_string(minutes) + "m " : "") +
+                (std::to_string(seconds) + "s")
+              );
     entity_category: diagnostic
     disabled_by_default: true
 
@@ -89,9 +90,9 @@ sensor:
     accuracy_decimals: 0
     lambda: |-
       if (id(wifi_signal_strength).state < -92.0)
-        return 100.0;
+        return 0.0;
       if (id(wifi_signal_strength).state > -21.0)
-        return 1.0;
+        return 100.0;
       else
         return round(( -0.0154 * id(wifi_signal_strength).state * id(wifi_signal_strength).state ) - ( 0.3794 * id(wifi_signal_strength).state ) + 98.182 );
     entity_category: diagnostic
@@ -128,8 +129,9 @@ text_sensor:
       icon: mdi:wifi
   - platform: template
     name: ${prefix_text_sensor}Timestamp
+    update_interval: ${diagnostics_update_interval}
     lambda: char str[20];
-      time_t currTime = id(sntp_time).now().timestamp;
+      time_t currTime = id(esptime).now().timestamp;
       strftime(str, sizeof(str), "%Y-%m-%dT%H:%M:%S", localtime(&currTime));
       return (std::string) str;
     entity_category: diagnostic
@@ -137,8 +139,9 @@ text_sensor:
   - platform: template
     name: ${prefix_text_sensor}Uptime (formatted)
     icon: mdi:clock-start
-    update_interval: 15s
+    update_interval: ${diagnostics_update_interval}
     lambda: |-
+      if (!id(uptime_sensor).has_state()) return {};
       int seconds = (id(uptime_sensor).state);
       int days = seconds / (24 * 3600);
       seconds = seconds % (24 * 3600);
@@ -147,13 +150,13 @@ text_sensor:
       int minutes = seconds /  60;
       seconds = seconds % 60;
       if ( days ) {
-        return { (std::string(days) +"d " + std::string(hours) +"h " + std::string(minutes) +"m "+ std::string(seconds) +"s").c_str() };
+        return { (std::to_string(days) +"d " + std::to_string(hours) +"h " + std::to_string(minutes) +"m "+ std::to_string(seconds) +"s") };
       } else if ( hours ) {
-        return { (std::string(hours) +"h " + std::string(minutes) +"m "+ std::string(seconds) +"s").c_str() };
+        return { (std::to_string(hours) +"h " + std::to_string(minutes) +"m "+ std::to_string(seconds) +"s") };
       } else if ( minutes ) {
-        return { (std::string(minutes) +"m "+ std::string(seconds) +"s").c_str() };
+        return { (std::to_string(minutes) +"m "+ std::to_string(seconds) +"s") };
       } else {
-        return { (std::string(seconds) +"s").c_str() };
+        return { (std::to_string(seconds) +"s") };
       }
     entity_category: diagnostic
     disabled_by_default: true

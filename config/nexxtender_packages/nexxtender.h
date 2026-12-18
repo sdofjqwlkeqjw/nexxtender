@@ -4,6 +4,13 @@
 #include <cstdint>
 #include <string>
 
+// Skip duplicate notifications without suppressing scheduled template refreshes.
+template<class Entity, class Value>
+inline void publish_if_changed(Entity *entity, const Value &value) {
+    if (!entity->has_state() || entity->state != value)
+        entity->publish_state(value);
+}
+
 inline uint8_t getByte(const std::string &x, size_t i) {
     return i < x.size() ? static_cast<uint8_t>(x[i]) : 0;
 }

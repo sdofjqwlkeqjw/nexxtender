@@ -6,7 +6,28 @@
 std::string format_hex_pretty(uint8_t *, size_t) { return {}; }
 #include "../config/nexxtender_packages/nexxtender.h"
 
+template<class T> struct Entity {
+    T state{};
+    int count = 0;
+    bool has_state() const { return count != 0; }
+    void publish_state(const T &next) { state = next; ++count; }
+};
+
 int main() {
+    Entity<float> phases;
+    Entity<std::string> status;
+    for (int i = 0; i < 3000; ++i) {
+        publish_if_changed(&phases, 0);
+        publish_if_changed(&status, std::string("Plugged"));
+    }
+    assert(phases.count == 1 && status.count == 1);
+    publish_if_changed(&phases, 3);
+    publish_if_changed(&status, std::string("Charging"));
+    assert(phases.count == 2 && status.count == 2);
+    // Scheduled updates deliberately bypass the notification filter.
+    phases.publish_state(3);
+    publish_if_changed(&phases, 3);
+    assert(phases.count == 3);
     std::string bytes("\x80\xff\x00\x80", 4);
     assert(getSignedInt(bytes, 0) == -2147418240);
     assert(getShort(bytes, 0) == -128);
