@@ -14,6 +14,17 @@ template<class T> struct Entity {
 };
 
 int main() {
+    assert(getTimeString(0) == "1h00");
+    assert(getTimeString(1379) == "23h59");
+    assert(getTimeString(1380) == "0h00");
+    assert(getTimeString(1439) == "0h59");
+    assert(getTimeString(1440) == "1h00");
+    assert(getTimeString(-1).empty() && getTimeString(1441).empty());
+    assert(clock_matches(1797556224u, 1797556234));
+    assert(clock_matches(1797556224u, 1797556214));
+    assert(!clock_matches(1797556224u, 1797556235));
+    assert(!clock_matches(0, 0));
+    assert(!clock_matches(0xffffffffu, 1));
     Entity<float> phases;
     Entity<std::string> status;
     for (int i = 0; i < 3000; ++i) {

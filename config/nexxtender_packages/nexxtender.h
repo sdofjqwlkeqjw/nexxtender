@@ -121,11 +121,17 @@ inline bool decode_config(const std::string &data, ChargerField (&fields)[18]) {
 
 std::string getTimeString(int minutes) {
     char time_string[20];
-    minutes += 60; // add 1 hour due to timezone
+    if (minutes < 0 || minutes > 1440) return {};
+    minutes = (minutes + 60) % 1440; // Preserve the existing one-hour offset.
     int hours = minutes / 60;
     int remaining_minutes = minutes % 60;
     std::snprintf(time_string, sizeof(time_string), "%dh%02d", hours, remaining_minutes);
     return std::string(time_string);
+}
+
+inline bool clock_matches(uint32_t charger, int64_t local) {
+    const int64_t offset = int64_t(charger) - local;
+    return charger != 0 && offset >= -10 && offset <= 10;
 }
 
 void logd_x(const char* device_name, const std::string &x) {
