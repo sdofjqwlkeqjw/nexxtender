@@ -232,7 +232,7 @@ SN: XXXX-XXXXX-XX
    ```yaml
    packages:
      nexxtender:
-       url: https://github.com/geertmeersman/nexxtender
+       url: https://github.com/sdofjqwlkeqjw/nexxtender
        files: [
            config/ha_addon.yaml, # how you run esphome: ha_addon, docker, local (see 2.b)
            config/s3.yaml, # if you have an ESP32 S3 board (optional line)
@@ -376,7 +376,7 @@ The complete configuration file would look like:
 ```yaml
 packages:
   nexxtender:
-    url: https://github.com/geertmeersman/nexxtender
+    url: https://github.com/sdofjqwlkeqjw/nexxtender
     files: [
         config/ha_addon.yaml, # how you run esphome: ha_addon, docker, local,
         config/s3.yaml, # if you have an ESP32 S3 board (optional line)
@@ -402,7 +402,7 @@ The Nexxtender comes equipped with an integrated ESPHome webserver and graphical
    ```yaml
    packages:
      nexxtender:
-       url: https://github.com/geertmeersman/nexxtender
+       url: https://github.com/sdofjqwlkeqjw/nexxtender
        files: [
            config/ha_addon.yaml, # how you run esphome: ha_addon, docker, local,
            config/s3.yaml, # if you have an ESP32 S3 board (optional line)
@@ -864,7 +864,7 @@ And include the `config/mqtt/true.yaml` to your config package file:
 ```yaml
 packages:
   nexxtender:
-    url: https://github.com/geertmeersman/nexxtender
+    url: https://github.com/sdofjqwlkeqjw/nexxtender
     files: [
         config/ha_addon.yaml,
         config/mqtt/true.yaml, # set this to true to enable MQTT
@@ -877,6 +877,14 @@ substitutions:
 ```
 
 Make sure to fetch the values from your secrets.
+
+### MQTT update frequency
+
+The first BLE reading and changes to Discriminator, Status and Charging Phase Count update the entities immediately. Repeated notifications with the same values do not trigger extra publications. The template sensors still refresh every 60 seconds by default. This also applies when using the native API. Session summaries and charger events keep their own triggers.
+
+The MQTT package uses asynchronous sends and disables MQTT log forwarding. Discovery stays enabled by default. A reconnect can still trigger discovery and state announcements. Compare the number of messages per topic during steady operation and after reconnecting when investigating queue drops.
+
+Device information, BLE signal strength and firmware version refresh every five minutes. The optional diagnostics package also defaults to five minutes. The charging measurement intervals are unchanged.
 
 ### MQTT Topics Published
 

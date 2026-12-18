@@ -6,6 +6,8 @@ substitutions:
 
 mqtt:
   reboot_timeout: 0s # Keep BLE running through broker outages
+  log_topic: null
+  idf_send_async: true
   broker: ${mqtt_broker}
   username: ${mqtt_username}
   password: ${mqtt_password}

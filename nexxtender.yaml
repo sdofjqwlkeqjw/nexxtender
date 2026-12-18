@@ -1,6 +1,6 @@
 packages:
   nexxtender:
-    url: https://github.com/geertmeersman/nexxtender
+    url: https://github.com/sdofjqwlkeqjw/nexxtender
     files: [
         config/ha_addon.yaml, # how you run esphome: ha_addon, docker, local,
         config/mqtt/false.yaml, # mqtt config: true.yaml or false.yaml
@@ -9,7 +9,7 @@ packages:
     refresh: 0s
 substitutions:
   ## Uncomment and modify when you want to use a different device name.
-  # device_name: nexxtender
+  device_name: nexxtender
   # friendly_name: Nexxtender
   ## Uncomment and modify when you want to use a different threshold.
   # charging_mode_eco_threshold: "8"      # Single phase (6A + 2 margin)

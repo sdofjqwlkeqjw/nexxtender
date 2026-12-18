@@ -2,5 +2,6 @@ esphome:
   min_version: 2026.9.0
   name: ${device_name}
   friendly_name: ${friendly_name}
+  # ESPHome resolves includes beside this package independent of the cache key.
   includes:
-    - nexxtender_packages/nexxtender.h
+    - nexxtender.h
