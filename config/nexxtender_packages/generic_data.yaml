@@ -19,6 +19,9 @@ globals:
   - id: expected_ble_reply
     type: uint16_t
     initial_value: "0"
+  - id: clock_data_received
+    type: bool
+    initial_value: "false"
   - id: g_${generic_data_id_prefix}_config_init
     type: bool
     initial_value: "false"
@@ -136,18 +139,20 @@ text_sensor:
     icon: mdi:calendar
     update_interval: ${generic_data_update_interval}
     lambda: |-
-      char time_string[20];
-      sprintf(time_string, "%s - %s", id(g_${generic_data_id_prefix}_week_start).c_str(), id(g_${generic_data_id_prefix}_week_end).c_str());
-      return optional<std::string>(time_string);
+      const auto &start = id(g_${generic_data_id_prefix}_week_start);
+      const auto &end = id(g_${generic_data_id_prefix}_week_end);
+      if (start.empty() || end.empty()) return {};
+      return start + " - " + end;
   - platform: template
     name: "${prefix_text_sensor}Weekend schema"
     id: ${generic_data_id_prefix}_weekend_schema
     icon: mdi:calendar
     update_interval: ${generic_data_update_interval}
     lambda: |-
-      char time_string[20];
-      sprintf(time_string, "%s - %s", id(g_${generic_data_id_prefix}_weekend_start).c_str(), id(g_${generic_data_id_prefix}_weekend_end).c_str());
-      return optional<std::string>(time_string);
+      const auto &start = id(g_${generic_data_id_prefix}_weekend_start);
+      const auto &end = id(g_${generic_data_id_prefix}_weekend_end);
+      if (start.empty() || end.empty()) return {};
+      return start + " - " + end;
   - platform: template
     name: "${prefix_text_sensor}Generic Status"
     id: ${device_name}_generic_status
@@ -228,7 +233,7 @@ text_sensor:
                 publish_if_changed(id(${device_name}_generic_status), std::string("Config read POPPED"));
                 id(unblock_ble).execute("Config read POPPED");
                 id(script_read_generic_data).execute();
-                if (id(g_${generic_data_id_prefix}_time_synced) == false) {
+                if (!id(g_${generic_data_id_prefix}_time_synced) && !id(script_sync_time).is_running()) {
                   id(script_sync_time).execute();
                 }
                 if (id(g_${generic_data_id_prefix}_cbor_config_changed) == true) {
@@ -250,12 +255,12 @@ text_sensor:
     service_uuid: ${ble_uuid_receive_service}
     characteristic_uuid: ${ble_uuid_generic_data}
     entity_category: "config"
-    #filters:
-    #lambda: |-
-    #std::string hex_data = format_hex_pretty((uint8_t *) x.c_str(), x.length());
-    #ESP_LOGD("${device_name}_generic_data", "Status is: %d", id(g_${generic_data_id_prefix}_status));
-    #return hex_data;
     notify: true
+    on_value:
+      then:
+        - lambda: |-
+            if (id(expected_ble_reply) == 0x4003)
+              id(clock_data_received) = x.size() >= 4;
   - platform: template
     name: "${prefix_text_sensor}Nexxtender Time"
     id: ${generic_data_id_prefix}_human_time
@@ -263,6 +268,7 @@ text_sensor:
     update_interval: 5min
     entity_category: diagnostic
     lambda: |-
+      if (id(g_${generic_data_id_prefix}_time).empty()) return {};
       return id(g_${generic_data_id_prefix}_time);
 
 script:
@@ -313,7 +319,9 @@ script:
           condition:
             lambda: return command != 0 && id(ble_client_connectivity).state;
           then:
-            - lambda: id(expected_ble_reply) = reply;
+            - lambda: |-
+                if (reply == 0x4003) id(clock_data_received) = false;
+                id(expected_ble_reply) = reply;
             - ble_client.ble_write:
                 id: ${device_name}_ble_client_id
                 service_uuid: ${ble_uuid_receive_service}
@@ -327,7 +335,9 @@ script:
             - lambda: |-
                 if (id(expected_ble_reply) != 0) {
                   ESP_LOGW("ble", "Timeout waiting for 0x%04x", id(expected_ble_reply));
+                  const bool verify_clock = id(expected_ble_reply) == 0x4002;
                   id(expected_ble_reply) = 0;
+                  if (verify_clock) id(script_read_time).execute();
                   if (command == 0x5004) id(script_read_config_old).execute();
                 }
 
@@ -387,11 +397,24 @@ script:
           command: 0x4002
           reply: 0x4003
   - id: script_sync_time
+    mode: single
     then:
-      - script.execute:
-          id: ble_transaction
-          command: 0x4001
-          reply: 0x4001
+      # Both config formats may arrive before the first clock write completes.
+      - wait_until:
+          condition:
+            lambda: return id(esptime).now().is_valid();
+          timeout: 2min
+      - if:
+          condition:
+            lambda: return id(ble_client_connectivity).state && id(esptime).now().is_valid();
+          then:
+            - script.execute:
+                id: ble_transaction
+                command: 0x4001
+                reply: 0x4001
+            - script.wait: ble_transaction
+          else:
+            - logger.log: "Clock sync skipped because BLE or system time is unavailable"
 
   - id: script_write_time
     then:
@@ -400,18 +423,9 @@ script:
           service_uuid: ${ble_uuid_receive_service}
           characteristic_uuid: ${ble_uuid_generic_data}
           value: !lambda |-
-            // Get the epoch time integer from ESP32
-            std::time_t current_time_epoch = std::time(nullptr);
-            int epoch_time_int = static_cast<int>(current_time_epoch);
-            // Convert the integer into a byte array
-            std::array<uint8_t, sizeof(epoch_time_int)> epoch_time_bytes;
-            for (size_t i = 0; i < sizeof(epoch_time_int); ++i) {
-                epoch_time_bytes[i] = (epoch_time_int >> (8 * i)) & 0xFF;
-            }
-            // Convert the byte array into a vector
-            std::vector<uint8_t> epoch_time_vector(epoch_time_bytes.begin(), epoch_time_bytes.end());
-            return epoch_time_vector;
-
+            const uint32_t epoch = id(esptime).now().timestamp;
+            return std::vector<uint8_t>{uint8_t(epoch), uint8_t(epoch >> 8),
+                                        uint8_t(epoch >> 16), uint8_t(epoch >> 24)};
 
   - id: script_write_cbor_config
     then:
@@ -477,7 +491,10 @@ script:
           ESP_LOGD("${device_name}_generic_data", "Status is: 0x%x", id(g_${generic_data_id_prefix}_status));
           switch(id(g_${generic_data_id_prefix}_status)) {
             case 0x4003:
-              if (x.size() < 4) return;
+              if (!id(clock_data_received) || x.size() < 4) {
+                ESP_LOGW("ble", "No fresh clock data received");
+                return;
+              }
               break;
             case 0x5003:
             case 0x5006:
@@ -491,24 +508,25 @@ script:
               break;
           }
           if (id(g_${generic_data_id_prefix}_status) == 0x4003) {
-            // Get the epoch time integer from ESP32
-            std::time_t current_time_epoch = std::time(nullptr);
-            int current_time_epoch_int_esp32 = static_cast<int>(current_time_epoch);
-            // Get the epoch time integer from the BLE
-            int epoch_time_int = getInt(x, 0);
-            // Convert epoch time to a human-readable format
-            std::time_t current_time_epoch_nexxtender = static_cast<std::time_t>(epoch_time_int);
-            char current_time_human_readable[20]; // Adjust size as needed
-            strftime(current_time_human_readable, sizeof(current_time_human_readable), "%Y-%m-%d %H:%M:%S", localtime(&current_time_epoch_nexxtender));
-
-            // Assign the formatted time string to the global std::string
-            id(g_${generic_data_id_prefix}_time) = std::string(current_time_human_readable);
+            const uint32_t epoch = getInt(x, 0);
+            const auto now = id(esptime).now();
+            if (epoch == 0) return;
+            if (now.is_valid()) {
+              const bool matches = clock_matches(epoch, now.timestamp);
+              id(g_${generic_data_id_prefix}_time_synced) = matches;
+              if (matches) {
+                ESP_LOGI("ble", "Charger clock verified by readback");
+              } else {
+                ESP_LOGW("ble", "Charger clock differs by more than 10 seconds");
+              }
+            }
+            const std::time_t timestamp = epoch;
+            std::tm local{};
+            char formatted[20];
+            if (!localtime_r(&timestamp, &local) ||
+                !strftime(formatted, sizeof(formatted), "%Y-%m-%d %H:%M:%S", &local)) return;
+            id(g_${generic_data_id_prefix}_time) = formatted;
             id(${generic_data_id_prefix}_human_time).update();
-
-            // Log both epoch time and human-readable time
-            ESP_LOGD("${device_name}_generic_data - time", "Nexxtender Epoch Time: %d, Human Readable Time: %s", epoch_time_int, current_time_human_readable);
-            strftime(current_time_human_readable, sizeof(current_time_human_readable), "%Y-%m-%d %H:%M:%S", localtime(&current_time_epoch));
-            ESP_LOGD("${device_name}_generic_data - time", "     ESP32 Epoch Time: %d, Human Readable Time: %s", current_time_epoch_int_esp32, current_time_human_readable);
             return;
           }
           if (id(g_${generic_data_id_prefix}_status) == 0x5006) {

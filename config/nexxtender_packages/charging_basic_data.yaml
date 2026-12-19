@@ -9,6 +9,9 @@ substitutions:
   mqtt_publish_enabled: "false"
 
 globals:
+  - id: basic_frame_received
+    type: bool
+    initial_value: "false"
   - id: g_${charging_basic_id_prefix}_seconds
     type: uint16_t
   - id: g_${charging_basic_id_prefix}_energy
@@ -111,6 +114,16 @@ http_request:
   verify_ssl: false
 
 script:
+  - id: read_initial_charging_state
+    mode: restart
+    then:
+      - delay: 5s
+      - script.wait: ble_transaction
+      - if:
+          condition:
+            lambda: return id(ble_client_connectivity).state && !id(basic_frame_received);
+          then:
+            - component.update: ${device_name}_charging_basic_data
   - id: send_charger_event
     parameters:
       status_str: string
@@ -312,6 +325,7 @@ text_sensor:
     icon: mdi:battery-charging-100
     update_interval: ${charging_basic_update_interval}
     lambda: |-
+      if (id(g_${charging_basic_id_prefix}_discriminator).empty()) return {};
       return id(g_${charging_basic_id_prefix}_discriminator);
   - platform: template
     name: "${prefix_text_sensor}Status"
@@ -319,6 +333,7 @@ text_sensor:
     icon: mdi:ev-station
     update_interval: ${charging_basic_update_interval}
     lambda: |-
+      if (id(g_${charging_basic_id_prefix}_status).empty()) return {};
       return id(g_${charging_basic_id_prefix}_status);
   - platform: ble_client
     id: ${device_name}_charging_basic_data
@@ -328,12 +343,20 @@ text_sensor:
     characteristic_uuid: ${ble_uuid_charging_basic_characteristic}
     notify: true
     update_interval: never
-    on_notify:
+    # Handle both notifications and the initial fallback read.
+    on_value:
       then:
         lambda: |-
-          if (x.size() < 14) { return; }
+          if (x.empty()) return;
+          if (x.size() < 14) {
+            static bool warned = false;
+            if (!warned) ESP_LOGW("charging", "Short basic frame: %u bytes", unsigned(x.size()));
+            warned = true;
+            return;
+          }
+          id(basic_frame_received) = true;
           const auto pilot = getByte(x, 3);
-          if (pilot < 'A' || pilot > 'F') return;
+
           logd_x("${device_name}_charging_basic_data", x);
 
           // Declare static variables for logging control and status change tracking
@@ -377,8 +400,17 @@ text_sensor:
                   value_string = "Fault";
                   value = 3;
                   break;
-              default:
+              default: {
+                  // Do not infer an unplug or overwrite session counters.
+                  static int previous_pilot = -1;
+                  if (previous_pilot != pilot) {
+                    ESP_LOGW("charging", "Unknown pilot 0x%02x in %u-byte frame", pilot, unsigned(x.size()));
+                    previous_pilot = pilot;
+                  }
+                  id(g_${charging_basic_id_prefix}_status) = "Unknown";
+                  publish_if_changed(id(${charging_basic_id_prefix}_status), std::string("Unknown"));
                   return;
+              }
               case 'A':
                   value_string = "Unplugged";
                   value = 4;

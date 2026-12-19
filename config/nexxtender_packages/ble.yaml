@@ -22,6 +22,8 @@ ble_client:
             id(${device_name}_ble_client_id)->pair();
             id(ble_client_connectivity).publish_state(true);
             id(g_${generic_data_id_prefix}_config_init) = false;
+            id(basic_frame_received) = false;
+        - script.execute: read_initial_charging_state
         - esp32_ble_tracker.stop_scan:
     on_disconnect:
       then:
@@ -31,6 +33,8 @@ ble_client:
             id(expected_ble_reply) = 0;
             id(pending_charge_command) = 0;
             id(g_${generic_data_id_prefix}_status) = 0;
+        - script.stop: read_initial_charging_state
+        - script.stop: script_sync_time
         - script.stop: ble_transaction
         - script.stop: script_write_config
         - script.stop: script_write_cbor_config
