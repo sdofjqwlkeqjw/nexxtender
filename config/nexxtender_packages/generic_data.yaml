@@ -13,9 +13,6 @@ substitutions:
   slider_min_offloading_minimum: "6"
 
 globals:
-  - id: pending_charge_command
-    type: uint8_t
-    initial_value: "0"
   - id: expected_ble_reply
     type: uint16_t
     initial_value: "0"
@@ -300,7 +297,7 @@ script:
             select_call.set_option(value_string.c_str());
             select_call.perform();
           }
-  # One writer for the command characteristic. Keep READY/data/SUCCESS
+  # Serialize clock and configuration requests. Keep READY/data/SUCCESS
   # together and bound outstanding work if the charger stops responding.
   - id: ble_transaction
     mode: queued
@@ -311,7 +308,7 @@ script:
     then:
       - if:
           condition:
-            lambda: return command != 0 && id(ble_client_connectivity).state;
+            lambda: return id(ble_client_connectivity).state;
           then:
             - lambda: id(expected_ble_reply) = reply;
             - ble_client.ble_write:
@@ -330,31 +327,6 @@ script:
                   id(expected_ble_reply) = 0;
                   if (command == 0x5004) id(script_read_config_old).execute();
                 }
-
-      # Drain the most recent button request before the next queued config
-      # operation. A pending stop supersedes an unsent start.
-      - while:
-          condition:
-            lambda: return id(ble_client_connectivity).state && id(pending_charge_command) != 0;
-          then:
-            - ble_client.ble_write:
-                id: ${device_name}_ble_client_id
-                service_uuid: ${ble_uuid_receive_service}
-                characteristic_uuid: ${ble_uuid_generic_command}
-                value: !lambda |-
-                  const uint8_t op = id(pending_charge_command);
-                  id(pending_charge_command) = 0;
-                  return std::vector<uint8_t>{op, 0};
-
-  - id: request_charge_command
-    parameters:
-      op: int
-    then:
-      - lambda: |-
-          if (!id(ble_client_connectivity).state) return;
-          if (id(pending_charge_command) == 0x06) return;
-          id(pending_charge_command) = op;
-          if (!id(ble_transaction).is_running()) id(ble_transaction).execute(0, 0);
 
   - id: script_read_config
     then:
@@ -725,41 +697,53 @@ button:
       then:
         - lambda: |-
             id(switch_charger_mode).execute();
+  # Send button presses immediately. Never queue a start behind a stop or
+  # wait for a clock/config reply before sending a stop.
   - platform: template
     name: "${prefix_button}Start Charge Default"
     icon: mdi:alpha-d-circle-outline
     on_press:
-      - script.execute:
-          id: request_charge_command
-          op: 0x01
+      - ble_client.ble_write:
+          id: ${device_name}_ble_client_id
+          service_uuid: ${ble_uuid_receive_service}
+          characteristic_uuid: ${ble_uuid_generic_command}
+          value: [0x01, 0x00]
   - platform: template
     name: "${prefix_button}Start Charge Max"
     icon: mdi:alpha-m-circle-outline
     on_press:
-      - script.execute:
-          id: request_charge_command
-          op: 0x02
+      - ble_client.ble_write:
+          id: ${device_name}_ble_client_id
+          service_uuid: ${ble_uuid_receive_service}
+          characteristic_uuid: ${ble_uuid_generic_command}
+          value: [0x02, 0x00]
   - platform: template
     name: "${prefix_button}Start Charge Auto"
     icon: mdi:alpha-a-circle-outline
     on_press:
-      - script.execute:
-          id: request_charge_command
-          op: 0x03
+      - ble_client.ble_write:
+          id: ${device_name}_ble_client_id
+          service_uuid: ${ble_uuid_receive_service}
+          characteristic_uuid: ${ble_uuid_generic_command}
+          value: [0x03, 0x00]
   - platform: template
     name: "${prefix_button}Start Charge Eco"
     icon: mdi:alpha-e-circle-outline
     on_press:
-      - script.execute:
-          id: request_charge_command
-          op: 0x04
+      - ble_client.ble_write:
+          id: ${device_name}_ble_client_id
+          service_uuid: ${ble_uuid_receive_service}
+          characteristic_uuid: ${ble_uuid_generic_command}
+          value: [0x04, 0x00]
   - platform: template
     name: "${prefix_button}Stop Charging"
     icon: mdi:stop-circle-outline
     on_press:
-      - script.execute:
-          id: request_charge_command
-          op: 0x06
+      - ble_client.ble_write:
+          id: ${device_name}_ble_client_id
+          service_uuid: ${ble_uuid_receive_service}
+          characteristic_uuid: ${ble_uuid_generic_command}
+          value: [0x06, 0x00]
   - platform: template
     name: ${prefix_button}Read time
     icon: mdi:clock-time-eight-outline
