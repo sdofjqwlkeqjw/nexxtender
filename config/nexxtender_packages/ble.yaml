@@ -28,8 +28,13 @@ ble_client:
         - lambda: |-
             ESP_LOGD("ble_client_lambda", "Disconnected from BLE device");
             id(ble_client_connectivity).publish_state(false);
+            grid_change().unplugged = false;
+            if (grid_change().active()) id(grid_result).publish_state("Disconnected - unconfirmed");
+            grid_change().finish();
+            id(grid_choice).publish_state("Select...");
             id(expected_ble_reply) = 0;
             id(g_${generic_data_id_prefix}_status) = 0;
+        - script.stop: apply_grid
         - script.stop: ble_transaction
         - script.stop: script_write_config
         - script.stop: script_write_cbor_config

@@ -776,6 +776,15 @@ cards:
 
    </details>
 
+## Grid type in Home Assistant
+
+Check **Connection type** before making changes. With the vehicle unplugged and Bluetooth connected, choose **Nettype** under Configuration and press **Nettype bevestigen**. The selector resets after submission. **Nettype status** reports the result. Only a fresh readback confirms a write.
+
+- **Mono/Tri+N** for single phase or three phases with neutral.
+- **Tri** for 3 × 230 V without neutral.
+
+Have the installation and current transformer arrangement verified before changing this setting. The control leaves charging phases and current limits untouched. If confirmation fails, check the device configuration before trying again. There is no automatic retry.
+
 ## HTTP API Integration (Optional)
 
 This ESPHome configuration supports sending HTTP POST requests to an external server to track real-time charger state, charging sessions, and key events. This feature allows seamless backend integrations with third-party platforms or logging systems.

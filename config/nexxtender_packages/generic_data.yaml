@@ -118,6 +118,11 @@ sensor:
 
 text_sensor:
   - platform: template
+    name: "${prefix_text_sensor}Nettype status"
+    id: grid_result
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
     name: "${prefix_text_sensor}Mode"
     id: ${generic_data_id_prefix}_charge_mode
     icon: mdi:speedometer
@@ -165,6 +170,11 @@ text_sensor:
         lambda: |-
           if (x.size() != 2) return;
           const int value = getUShort(x, 0);
+          auto &grid = grid_change();
+          if (grid.active() && (value >> 8) == 0x50) {
+            if (value == grid.expected) grid.expected = 0;
+            return;
+          }
           // Never let a stale READY trigger a second data write or a late
           // response complete a different transaction.
           if ((value >> 8) == 0x40 || (value >> 8) == 0x50) {
@@ -253,6 +263,11 @@ text_sensor:
     #ESP_LOGD("${device_name}_generic_data", "Status is: %d", id(g_${generic_data_id_prefix}_status));
     #return hex_data;
     notify: true
+    on_notify:
+      then:
+        - lambda: |-
+            auto &g = grid_change();
+            if (g.active() && g.expected == g.read_reply()) g.frame = x;
   - platform: template
     name: "${prefix_text_sensor}Nexxtender Time"
     id: ${generic_data_id_prefix}_human_time
@@ -263,6 +278,147 @@ text_sensor:
       return id(g_${generic_data_id_prefix}_time);
 
 script:
+  # A stalled GATT write can prevent the per-reply timeout from starting.
+  - id: grid_watchdog
+    mode: restart
+    then:
+      - delay: 45s
+      - if:
+          condition:
+            lambda: return grid_change().active();
+          then:
+            - script.stop: apply_grid
+            - lambda: |-
+                grid_change().finish();
+                id(grid_result).publish_state("Unconfirmed - BLE timeout");
+
+  # Own the configuration channel through fresh read, READY, SUCCESS and readback.
+  - id: apply_grid
+    then:
+      - lambda: |-
+          auto &g = grid_change();
+          g.expected = g.read_reply();
+          g.frame.clear();
+      - ble_client.ble_write:
+          id: ${device_name}_ble_client_id
+          service_uuid: ${ble_uuid_receive_service}
+          characteristic_uuid: ${ble_uuid_generic_command}
+          value: !lambda |-
+            auto &g = grid_change();
+            return std::vector<uint8_t>{uint8_t(g.cbor ? 4 : 2), 0x50};
+      - wait_until:
+          condition:
+            lambda: return grid_change().expected == 0;
+          timeout: 10s
+      - if:
+          condition:
+            lambda: return grid_change().expected || !(true);
+          then:
+            - lambda: |-
+                id(grid_result).publish_state("Unconfirmed - timeout");
+                grid_change().finish();
+            - script.stop: apply_grid
+      - if:
+          condition:
+            lambda: return grid_change().matches() || !grid_change().prepare();
+          then:
+            - lambda: |-
+                auto &g = grid_change();
+                if (g.matches()) {
+                  id(${generic_data_id_prefix}_connection_type).publish_state(grid_name(g.code()));
+                  id(grid_result).publish_state("Already configured");
+                } else {
+                  id(grid_result).publish_state("Blocked - invalid configuration or car connected");
+                }
+                g.finish();
+            - script.stop: apply_grid
+      - lambda: |-
+          auto &g = grid_change();
+          g.expected = g.cbor ? 0x5004 : 0x5001;
+      - ble_client.ble_write:
+          id: ${device_name}_ble_client_id
+          service_uuid: ${ble_uuid_receive_service}
+          characteristic_uuid: ${ble_uuid_generic_command}
+          value: !lambda |-
+            auto &g = grid_change();
+            return std::vector<uint8_t>{uint8_t(g.cbor ? 3 : 1), 0x50};
+      - wait_until:
+          condition:
+            lambda: return grid_change().expected == 0;
+          timeout: 10s
+      - if:
+          condition:
+            lambda: return grid_change().expected || !(grid_change().unplugged && id(ble_client_connectivity).state);
+          then:
+            - lambda: |-
+                id(grid_result).publish_state("Not ready or car connected");
+                grid_change().finish();
+            - script.stop: apply_grid
+      - lambda: |-
+          auto &g = grid_change();
+          g.expected = g.cbor ? 0x5005 : 0x5002;
+          // Invalidate both formats so a later slider write cannot restore the old grid.
+          id(g_${generic_data_id_prefix}_config).clear();
+          id(g_${generic_data_id_prefix}_cbor_config).clear();
+          id(grid_result).publish_state("Writing");
+      - ble_client.ble_write:
+          id: ${device_name}_ble_client_id
+          service_uuid: ${ble_uuid_receive_service}
+          characteristic_uuid: ${ble_uuid_generic_command}
+          value: !lambda |-
+            auto &g = grid_change();
+            return std::vector<uint8_t>(g.frame.begin(), g.frame.end());
+      - wait_until:
+          condition:
+            lambda: return grid_change().expected == 0;
+          timeout: 10s
+      - if:
+          condition:
+            lambda: return grid_change().expected || !(true);
+          then:
+            - lambda: |-
+                id(grid_result).publish_state("Unconfirmed - timeout");
+                grid_change().finish();
+            - script.stop: apply_grid
+      - lambda: |-
+          auto &g = grid_change();
+          g.expected = g.read_reply();
+          g.frame.clear();
+      - ble_client.ble_write:
+          id: ${device_name}_ble_client_id
+          service_uuid: ${ble_uuid_receive_service}
+          characteristic_uuid: ${ble_uuid_generic_command}
+          value: !lambda |-
+            auto &g = grid_change();
+            return std::vector<uint8_t>{uint8_t(g.cbor ? 4 : 2), 0x50};
+      - wait_until:
+          condition:
+            lambda: return grid_change().expected == 0;
+          timeout: 10s
+      - if:
+          condition:
+            lambda: return grid_change().expected || !(true);
+          then:
+            - lambda: |-
+                id(grid_result).publish_state("Unconfirmed - timeout");
+                grid_change().finish();
+            - script.stop: apply_grid
+      - lambda: |-
+          auto &g = grid_change();
+          const int raw = g.code();
+          id(${generic_data_id_prefix}_connection_type).publish_state(grid_name(raw));
+          id(grid_result).publish_state(g.matches() ? "Confirmed" : "Unconfirmed - readback mismatch");
+          if (raw >= 0 && raw <= 3) {
+            if (g.cbor) {
+              id(g_${generic_data_id_prefix}_cbor_config) = g.frame;
+              id(script_read_cbor_config).execute();
+            } else {
+              id(g_${generic_data_id_prefix}_config) = g.frame;
+            }
+          }
+          g.finish();
+          id(script_read_config_old).execute();
+
   - id: unblock_ble
     parameters:
       log_message: string # Define a parameter
@@ -306,6 +462,9 @@ script:
       command: int
       reply: int
     then:
+      - wait_until:
+          condition:
+            lambda: return !grid_change().active();
       - if:
           condition:
             lambda: return id(ble_client_connectivity).state;
@@ -533,17 +692,7 @@ script:
               publish_if_changed(id(${generic_data_id_prefix}_charge_mode), value_string);
               publish_if_changed(id(${generic_data_id_prefix}_i_min), getInt8(x, 3));
               id(g_${generic_data_id_prefix}_i_min) = getInt8(x, 3);
-              value = (3 & getInt8(x, 4)) >> 1;
-              switch (value) {
-                  case 0:
-                      value_string = "Mono/Tri+N";
-                      break;
-                  case 3:
-                      value_string = "Tri";
-                      break;
-                  default:
-                      value_string = "unknown";
-              }
+              value_string = grid_name(getByte(x, 4));
               publish_if_changed(id(${generic_data_id_prefix}_connection_type), value_string);
               id(g_${generic_data_id_prefix}_week_start) = getTimeString(getShort(x, 5));
               id(g_${generic_data_id_prefix}_week_end) = getTimeString(getShort(x, 7));
@@ -620,16 +769,7 @@ script:
                     case 8: //solarMode(8), 0
                         break;
                     case 9: //phaseSeq(9), 0
-                        switch (value) {
-                            case 0:
-                                value_string = "Mono/Tri+N";
-                                break;
-                            case 3:
-                                value_string = "Tri";
-                                break;
-                            default:
-                                value_string = "unknown";
-                        }
+                        value_string = grid_name(getByte(x, field.offset) >= 0xf4 ? 4 : value);
                         publish_if_changed(id(${generic_data_id_prefix}_connection_type), value_string);
                         break;
                     case 10: //chargingPhases(10), 3
@@ -690,6 +830,29 @@ script:
           }
 
 button:
+  - platform: template
+    name: "${prefix_button}Nettype bevestigen"
+    entity_category: config
+    on_press:
+      - lambda: |-
+          auto &g = grid_change();
+          if (g.active() || id(apply_grid).is_running()) return;
+          const auto choice = id(grid_choice).current_option();
+          if (choice != "Tri" && choice != "Mono/Tri+N") {
+            id(grid_result).publish_state("Select a grid type first");
+            return;
+          }
+          if (!id(ble_client_connectivity).state || !g.unplugged ||
+              id(ble_transaction).is_running() || id(expected_ble_reply)) {
+            id(grid_result).publish_state("Blocked - check BLE, unplug car and wait for idle");
+            return;
+          }
+          g.target = choice == "Tri" ? 3 : 0;
+          g.cbor = !id(g_${generic_data_id_prefix}_cbor_config).empty();
+          id(grid_choice).publish_state("Select...");
+          id(grid_result).publish_state("Reading");
+          id(grid_watchdog).execute();
+          id(apply_grid).execute();
   - platform: template
     name: ${prefix_button}Toggle charger mode
     icon: mdi:home-switch-outline
@@ -874,6 +1037,13 @@ number:
           }
 
 select:
+  - platform: template
+    id: grid_choice
+    name: "${prefix_select}Nettype"
+    entity_category: config
+    optimistic: true
+    restore_value: false
+    options: ["Select...", "Mono/Tri+N", "Tri"]
   - platform: template
     id: select_mode
     name: "${prefix_select}Mode"

@@ -119,6 +119,61 @@ inline bool decode_config(const std::string &data, ChargerField (&fields)[18]) {
     return true;
 }
 
+inline const char *grid_name(uint64_t code) {
+    return code < 2 ? "Mono/Tri+N" : code < 4 ? "Tri" : "unknown";
+}
+
+// Only the last byte of a small unsigned integer needs changing, even
+// when the charger uses a wider CBOR encoding.
+inline int grid_code(const std::string &frame, bool cbor, size_t &offset) {
+    if (!cbor) {
+        if (frame.size() != 15 || !check_crc(frame, frame.size())) return -1;
+        offset = 4;
+        return getByte(frame, offset);
+    }
+    ChargerField fields[18];
+    if (!decode_config(frame, fields)) return -1;
+    for (const auto &field : fields) {
+        if (field.key != 9 || getByte(frame, field.offset) >= 0xf4) continue;
+        offset = field.offset + field.width - 1;
+        return field.value <= 3 ? int(field.value) : -1;
+    }
+    return -1;
+}
+
+struct GridChange {
+    bool unplugged = false;
+    bool cbor = false;
+    int target = -1;
+    int expected = 0;
+    std::string frame;
+
+    bool active() const { return target >= 0; }
+    void finish() { target = -1; expected = 0; frame.clear(); }
+    int read_reply() const { return cbor ? 0x5006 : 0x5003; }
+    int code() const {
+        size_t pos;
+        return grid_code(frame, cbor, pos);
+    }
+    bool matches() const {
+        const int raw = code();
+        return active() && raw >= 0 && raw <= 3 && raw / 2 == target / 2;
+    }
+    bool prepare() {
+        size_t pos;
+        const int raw = grid_code(frame, cbor, pos);
+        if (!unplugged || (target != 0 && target != 3) || raw < 0 || raw > 3) return false;
+        frame[pos] = char(target);
+        add_crc_to_data(frame, frame.size());
+        return true;
+    }
+};
+
+inline GridChange &grid_change() {
+    static GridChange change;
+    return change;
+}
+
 std::string getTimeString(int minutes) {
     char time_string[20];
     minutes += 60; // add 1 hour due to timezone

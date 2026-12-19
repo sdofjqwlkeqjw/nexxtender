@@ -47,4 +47,37 @@ int main() {
         assert(decode_config(frame, fields) == (i == map.size()));
     }
     assert(fields[17].key == 19 && fields[17].value == 511);
+
+    for (bool cbor : {false, true}) {
+        GridChange g;
+        g.cbor = cbor;
+        g.frame = cbor ? map + "xx" : std::string(15, 'a');
+        const size_t pos = cbor ? fields[7].offset + 2 : 4;
+        if (cbor) g.frame[pos - 1] = 0;
+        for (int code = 0; code <= 4; ++code) {
+            g.frame[pos] = char(code);
+            add_crc_to_data(g.frame, g.frame.size());
+            const auto before = g.frame;
+            g.target = code < 2 ? 3 : 0;
+            g.unplugged = false;
+            assert(!g.prepare() && before == g.frame);
+            g.unplugged = true;
+            assert(!g.matches());
+            assert(std::string(grid_name(g.code())) ==
+                   (code < 2 ? "Mono/Tri+N" : code < 4 ? "Tri" : "unknown"));
+            if (code == 4) {
+                assert(!g.prepare() && before == g.frame);
+                continue;
+            }
+            assert(g.prepare() && g.matches());
+            assert(g.code() == g.target);
+            for (size_t j = 0; j < before.size() - 2; ++j)
+                if (j != pos) assert(before[j] == g.frame[j]);
+            g.frame.back() ^= 1;
+            assert(!g.matches() && !g.prepare());
+            g.finish();
+            g.frame = before;
+            assert(!g.active() && !g.prepare());
+        }
+    }
 }
