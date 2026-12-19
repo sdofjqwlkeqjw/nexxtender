@@ -16,12 +16,12 @@ globals:
   - id: pending_charge_command
     type: uint8_t
     initial_value: "0"
-  - id: clock_data_received
-    type: bool
-    initial_value: "false"
   - id: expected_ble_reply
     type: uint16_t
     initial_value: "0"
+  - id: clock_data_received
+    type: bool
+    initial_value: "false"
   - id: g_${generic_data_id_prefix}_config_init
     type: bool
     initial_value: "false"
