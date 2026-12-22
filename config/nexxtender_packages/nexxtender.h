@@ -175,25 +175,90 @@ inline int grid_code(const std::string &frame, bool cbor, size_t &offset) {
     return -1;
 }
 
-struct GridChange {
+// The current slider and grid selector share the same exclusive BLE handshake.
+// Never construct a current write from cached slider values.
+inline int current_limit(const std::string &frame, bool cbor, ChargerField &limit) {
+    if (!cbor) {
+        if (frame.size() != 15 || !check_crc(frame, frame.size())) return -1;
+        limit = {5, getByte(frame, 1), 1, 1};
+    } else {
+        ChargerField fields[18];
+        if (!decode_config(frame, fields)) return -1;
+        limit = {};
+        for (const auto &field : fields)
+            if (field.key == 5) limit = field;
+        if (!limit.width || getByte(frame, limit.offset) >= 0xf4) return -1;
+    }
+    return limit.value >= 6 && limit.value <= 32 ? int(limit.value) : -1;
+}
+
+struct ConfigChange {
+    // Protocol support survives cache invalidation after a write.
+    bool has_cbor = false;
+    bool current = false;
+    std::string sent;
+    int amps() const {
+        ChargerField field;
+        return current_limit(frame, cbor, field);
+    }
+    bool confirmed_current() const {
+        return current && matches() && frame == sent;
+    }
+    bool prepare_current() {
+        ChargerField field;
+        if (target < 6 || target > 32 || current_limit(frame, cbor, field) < 0) return false;
+        // CBOR values >= 24 require a separate argument byte. Preserve
+        // existing wider encodings and every unrelated byte.
+        if (cbor && field.width == 1 && target >= 24) {
+            frame.replace(field.offset, 1, {char(0x18), char(target)});
+        } else {
+            frame[field.offset + field.width - 1] = char(target);
+        }
+        add_crc_to_data(frame, frame.size());
+        return amps() == target;
+    }
+
     bool unplugged = false;
     bool cbor = false;
     int target = -1;
     int expected = 0;
     std::string frame;
 
+    // Status and payload are separate BLE notifications. Accept either order
+    // but never use a payload from the previous request as the readback.
+    bool read_ack = false;
+    void begin_read() {
+        frame.clear();
+        read_ack = false;
+        expected = read_reply();
+    }
+    void on_status(int value) {
+        if (!active() || value != expected) return;
+        if (value == read_reply()) {
+            read_ack = true;
+            if (frame.empty()) return;
+        }
+        expected = 0;
+    }
+    void on_data(const std::string &data) {
+        if (!active() || expected != read_reply() || data.empty()) return;
+        frame = data;
+        if (read_ack) expected = 0;
+    }
     bool active() const { return target >= 0; }
-    void finish() { target = -1; expected = 0; frame.clear(); }
+    void finish() { target = -1; expected = 0; frame.clear(); current = false; sent.clear(); }
     int read_reply() const { return cbor ? 0x5006 : 0x5003; }
     int code() const {
         size_t pos;
         return grid_code(frame, cbor, pos);
     }
     bool matches() const {
+        if (current) return active() && amps() == target;
         const int raw = code();
         return active() && raw >= 0 && raw <= 3 && raw / 2 == target / 2;
     }
     bool prepare() {
+        if (current) return prepare_current();
         size_t pos;
         const int raw = grid_code(frame, cbor, pos);
         if (!unplugged || (target != 0 && target != 3) || raw < 0 || raw > 3) return false;
@@ -203,8 +268,8 @@ struct GridChange {
     }
 };
 
-inline GridChange &grid_change() {
-    static GridChange change;
+inline ConfigChange &config_change() {
+    static ConfigChange change;
     return change;
 }
 

@@ -118,6 +118,11 @@ sensor:
 
 text_sensor:
   - platform: template
+    name: "${prefix_text_sensor}Maximum charging current status"
+    id: current_result
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
     name: "${prefix_text_sensor}Nettype status"
     id: grid_result
     entity_category: diagnostic
@@ -170,9 +175,9 @@ text_sensor:
         lambda: |-
           if (x.size() != 2) return;
           const int value = getUShort(x, 0);
-          auto &grid = grid_change();
-          if (grid.active() && (value >> 8) == 0x50) {
-            if (value == grid.expected) grid.expected = 0;
+          auto &change = config_change();
+          if (change.active() && (value >> 8) == 0x50) {
+            change.on_status(value);
             return;
           }
           // Never let a stale READY trigger a second data write or a late
@@ -266,8 +271,7 @@ text_sensor:
     on_notify:
       then:
         - lambda: |-
-            auto &g = grid_change();
-            if (g.active() && g.expected == g.read_reply()) g.frame = x;
+            config_change().on_data(x);
   - platform: template
     name: "${prefix_text_sensor}Nexxtender Time"
     id: ${generic_data_id_prefix}_human_time
@@ -279,132 +283,158 @@ text_sensor:
 
 script:
   # A stalled GATT write can prevent the per-reply timeout from starting.
-  - id: grid_watchdog
+  - id: config_watchdog
     mode: restart
     then:
       - delay: 45s
       - if:
           condition:
-            lambda: return grid_change().active();
+            lambda: return config_change().active();
           then:
-            - script.stop: apply_grid
+            - script.stop: apply_config_change
             - lambda: |-
-                grid_change().finish();
-                id(grid_result).publish_state("Unconfirmed - BLE timeout");
+                (config_change().current ? id(current_result) : id(grid_result))->publish_state("Unconfirmed - BLE timeout");
+                config_change().finish();
 
   # Own the configuration channel through fresh read, READY, SUCCESS and readback.
-  - id: apply_grid
+  - id: apply_config_change
     then:
       - lambda: |-
-          auto &g = grid_change();
-          g.expected = g.read_reply();
-          g.frame.clear();
+          auto &g = config_change();
+          g.begin_read();
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
           service_uuid: ${ble_uuid_receive_service}
           characteristic_uuid: ${ble_uuid_generic_command}
           value: !lambda |-
-            auto &g = grid_change();
+            auto &g = config_change();
             return std::vector<uint8_t>{uint8_t(g.cbor ? 4 : 2), 0x50};
       - wait_until:
           condition:
-            lambda: return grid_change().expected == 0;
+            lambda: return config_change().expected == 0;
           timeout: 10s
       - if:
           condition:
-            lambda: return grid_change().expected || !(true);
+            lambda: return config_change().expected != 0;
           then:
             - lambda: |-
-                id(grid_result).publish_state("Unconfirmed - timeout");
-                grid_change().finish();
-            - script.stop: apply_grid
+                (config_change().current ? id(current_result) : id(grid_result))->publish_state("Unconfirmed - timeout");
+                config_change().finish();
+            - script.stop: apply_config_change
       - if:
           condition:
-            lambda: return grid_change().matches() || !grid_change().prepare();
+            lambda: return config_change().matches() || !config_change().prepare();
           then:
             - lambda: |-
-                auto &g = grid_change();
+                auto &g = config_change();
+                bool refresh_legacy = false;
                 if (g.matches()) {
-                  id(${generic_data_id_prefix}_connection_type).publish_state(grid_name(g.code()));
-                  id(grid_result).publish_state("Already configured");
+                  if (g.current) {
+                    if (g.cbor) {
+                      id(g_${generic_data_id_prefix}_cbor_config) = g.frame;
+                      refresh_legacy = id(g_${generic_data_id_prefix}_config).empty();
+                    } else {
+                      id(g_${generic_data_id_prefix}_config) = g.frame;
+                    }
+                    id(g_${generic_data_id_prefix}_i_evse_max) = g.amps();
+                    id(max_charging_speed).publish_state(g.amps());
+                    publish_if_changed(id(${generic_data_id_prefix}_i_evse_max), g.amps());
+                  } else {
+                    id(${generic_data_id_prefix}_connection_type).publish_state(grid_name(g.code()));
+                  }
+                  (config_change().current ? id(current_result) : id(grid_result))->publish_state("Already configured");
                 } else {
-                  id(grid_result).publish_state("Blocked - invalid configuration or car connected");
+                  if (g.current) id(current_result).publish_state("Blocked - invalid configuration");
+                  else id(grid_result).publish_state("Blocked - invalid configuration or car connected");
                 }
                 g.finish();
-            - script.stop: apply_grid
+                if (refresh_legacy) id(script_read_config_old).execute();
+            - script.stop: apply_config_change
       - lambda: |-
-          auto &g = grid_change();
+          auto &g = config_change();
           g.expected = g.cbor ? 0x5004 : 0x5001;
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
           service_uuid: ${ble_uuid_receive_service}
           characteristic_uuid: ${ble_uuid_generic_command}
           value: !lambda |-
-            auto &g = grid_change();
+            auto &g = config_change();
             return std::vector<uint8_t>{uint8_t(g.cbor ? 3 : 1), 0x50};
       - wait_until:
           condition:
-            lambda: return grid_change().expected == 0;
+            lambda: return config_change().expected == 0;
           timeout: 10s
       - if:
           condition:
-            lambda: return grid_change().expected || !(grid_change().unplugged && id(ble_client_connectivity).state);
+            lambda: return config_change().expected || !id(ble_client_connectivity).state || (!config_change().current && !config_change().unplugged);
           then:
             - lambda: |-
-                id(grid_result).publish_state("Not ready or car connected");
-                grid_change().finish();
-            - script.stop: apply_grid
+                if (config_change().current) id(current_result).publish_state("Unconfirmed - not ready");
+                else id(grid_result).publish_state("Not ready or car connected");
+                config_change().finish();
+            - script.stop: apply_config_change
       - lambda: |-
-          auto &g = grid_change();
+          auto &g = config_change();
           g.expected = g.cbor ? 0x5005 : 0x5002;
-          // Invalidate both formats so a later slider write cannot restore the old grid.
+          if (g.current) g.sent = g.frame;
+          // Invalidate both caches until the charger reports the new configuration.
           id(g_${generic_data_id_prefix}_config).clear();
           id(g_${generic_data_id_prefix}_cbor_config).clear();
-          id(grid_result).publish_state("Writing");
+          (config_change().current ? id(current_result) : id(grid_result))->publish_state("Writing");
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
           service_uuid: ${ble_uuid_receive_service}
           characteristic_uuid: ${ble_uuid_generic_command}
           value: !lambda |-
-            auto &g = grid_change();
+            auto &g = config_change();
             return std::vector<uint8_t>(g.frame.begin(), g.frame.end());
       - wait_until:
           condition:
-            lambda: return grid_change().expected == 0;
+            lambda: return config_change().expected == 0;
           timeout: 10s
-      - if:
-          condition:
-            lambda: return grid_change().expected || !(true);
-          then:
-            - lambda: |-
-                id(grid_result).publish_state("Unconfirmed - timeout");
-                grid_change().finish();
-            - script.stop: apply_grid
+      # A missing SUCCESS is ambiguous. Read back once, never repeat a write.
       - lambda: |-
-          auto &g = grid_change();
-          g.expected = g.read_reply();
-          g.frame.clear();
+          auto &g = config_change();
+          if (g.expected) ESP_LOGW("ble", "No 0x%04x ACK, verifying configuration", g.expected);
+          g.begin_read();
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
           service_uuid: ${ble_uuid_receive_service}
           characteristic_uuid: ${ble_uuid_generic_command}
           value: !lambda |-
-            auto &g = grid_change();
+            auto &g = config_change();
             return std::vector<uint8_t>{uint8_t(g.cbor ? 4 : 2), 0x50};
       - wait_until:
           condition:
-            lambda: return grid_change().expected == 0;
+            lambda: return config_change().expected == 0;
           timeout: 10s
       - if:
           condition:
-            lambda: return grid_change().expected || !(true);
+            lambda: return config_change().expected != 0;
           then:
             - lambda: |-
-                id(grid_result).publish_state("Unconfirmed - timeout");
-                grid_change().finish();
-            - script.stop: apply_grid
+                (config_change().current ? id(current_result) : id(grid_result))->publish_state("Unconfirmed - timeout");
+                config_change().finish();
+            - script.stop: apply_config_change
       - lambda: |-
-          auto &g = grid_change();
+          auto &g = config_change();
+          if (g.current) {
+            const int actual = g.amps();
+            const bool confirmed = g.confirmed_current();
+            if (actual >= 0) {
+              id(g_${generic_data_id_prefix}_i_evse_max) = actual;
+              id(max_charging_speed).publish_state(actual);
+              publish_if_changed(id(${generic_data_id_prefix}_i_evse_max), actual);
+              if (g.cbor) id(g_${generic_data_id_prefix}_cbor_config) = g.frame;
+              else id(g_${generic_data_id_prefix}_config) = g.frame;
+            }
+            ESP_LOGI("ble", "Current request %d A, readback %d A, full match %d", g.target, actual, confirmed);
+            id(current_result).publish_state(confirmed ? "Confirmed" : "Unconfirmed - check configuration");
+            const bool refresh_legacy = g.cbor;
+            g.finish();
+            if (refresh_legacy) id(script_read_config_old).execute();
+            return;
+          }
           const int raw = g.code();
           id(${generic_data_id_prefix}_connection_type).publish_state(grid_name(raw));
           id(grid_result).publish_state(g.matches() ? "Confirmed" : "Unconfirmed - readback mismatch");
@@ -464,7 +494,7 @@ script:
     then:
       - wait_until:
           condition:
-            lambda: return !grid_change().active();
+            lambda: return !config_change().active();
       - if:
           condition:
             lambda: return id(ble_client_connectivity).state;
@@ -534,7 +564,7 @@ script:
             - delay: 1s
       - wait_until:
           condition:
-            lambda: return !grid_change().active() && !id(ble_transaction).is_running();
+            lambda: return !config_change().active() && !id(ble_transaction).is_running();
       # One automatic attempt per boot, even on timeout. Sync time can retry.
       - lambda: id(g_${generic_data_id_prefix}_time_sync_attempted) = true;
       - script.execute:
@@ -663,6 +693,7 @@ script:
           }
           if (id(g_${generic_data_id_prefix}_status) == 0x5006) {
 
+            config_change().has_cbor = true;
             id(g_${generic_data_id_prefix}_cbor_config) = x;
             logd_x("${device_name}_generic_data script_read_generic_data - set global cbor_config", x);
 
@@ -854,8 +885,8 @@ button:
     entity_category: config
     on_press:
       - lambda: |-
-          auto &g = grid_change();
-          if (g.active() || id(apply_grid).is_running()) return;
+          auto &g = config_change();
+          if (g.active() || id(apply_config_change).is_running()) return;
           const auto choice = id(grid_choice).current_option();
           if (choice != "Tri" && choice != "Mono/Tri+N") {
             id(grid_result).publish_state("Select a grid type first");
@@ -867,11 +898,11 @@ button:
             return;
           }
           g.target = choice == "Tri" ? 3 : 0;
-          g.cbor = !id(g_${generic_data_id_prefix}_cbor_config).empty();
+          g.cbor = g.has_cbor;
           id(grid_choice).publish_state("Select...");
           id(grid_result).publish_state("Reading");
-          id(grid_watchdog).execute();
-          id(apply_grid).execute();
+          id(config_watchdog).execute();
+          id(apply_config_change).execute();
   - platform: template
     name: ${prefix_button}Toggle charger mode
     icon: mdi:home-switch-outline
@@ -976,8 +1007,10 @@ number:
     name: ${prefix_number}Maximum car charging speed
     icon: "mdi:current-ac"
     unit_of_measurement: A
-    restore_value: true
-    optimistic: true
+    optimistic: false
+    # Start unknown until a valid configuration arrives.
+    lambda: return {};
+    update_interval: never
     device_class: current
     step: 1
     max_value: ${slider_max_car_charging_speed}
@@ -986,18 +1019,22 @@ number:
     entity_category: "config"
     set_action:
       - lambda: |-
-          std::string config = id(g_${generic_data_id_prefix}_config);
-          if (config.empty()) { return; }
-          float value = static_cast<float>(x);
-          ESP_LOGD("${device_name}_generic_data", "Maximum car charging speed - Received: %f, previous value: %f", value, id(g_${generic_data_id_prefix}_i_evse_max));
-          if (id(g_${generic_data_id_prefix}_i_evse_max) == 0) {
-            ESP_LOGD("${device_name}_generic_data", "Setting Maximum car charging speed %f A", value);
-            id(g_${generic_data_id_prefix}_i_evse_max) = value;
-          } else if (id(g_${generic_data_id_prefix}_i_evse_max) != value) {
-            ESP_LOGD("${device_name}_generic_data", "Setting Maximum car charging speed and sending config - Received: %f, previous value: %f", value, id(g_${generic_data_id_prefix}_i_evse_max));
-            id(g_${generic_data_id_prefix}_i_evse_max) = value;
-            id(script_send_config_old).execute();
+          auto &g = config_change();
+          if (g.active() || id(apply_config_change).is_running() || id(ble_transaction).is_running() ||
+              id(expected_ble_reply) || !id(ble_client_connectivity).state ||
+              !id(g_${generic_data_id_prefix}_config_init) ||
+              (!g.has_cbor && !id(max_charging_speed).has_state())) {
+            ESP_LOGW("ble", "Current change skipped, wait for BLE configuration");
+            return;
           }
+          if (!(x >= 6 && x <= 32) || x != int(x)) return;
+          ESP_LOGI("ble", "Request %.0f A via %s", x, g.has_cbor ? "CBOR" : "legacy");
+          g.current = true;
+          g.target = int(x);
+          g.cbor = g.has_cbor;
+          id(current_result).publish_state("Reading");
+          id(config_watchdog).execute();
+          id(apply_config_change).execute();
   - platform: template
     id: max_available_capacity
     name: ${prefix_number}Maximum available capacity

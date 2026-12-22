@@ -30,13 +30,14 @@ ble_client:
             ESP_LOGD("ble_client_lambda", "Disconnected from BLE device");
             charger_monitor().connected(millis());
             id(ble_client_connectivity).publish_state(false);
-            grid_change().unplugged = false;
-            if (grid_change().active()) id(grid_result).publish_state("Disconnected - unconfirmed");
-            grid_change().finish();
+            config_change().unplugged = false;
+            if (config_change().current) id(current_result).publish_state("Disconnected - unconfirmed");
+            else if (config_change().active()) id(grid_result).publish_state("Disconnected - unconfirmed");
+            config_change().finish();
             id(grid_choice).publish_state("Select...");
             id(expected_ble_reply) = 0;
             id(g_${generic_data_id_prefix}_status) = 0;
-        - script.stop: apply_grid
+        - script.stop: apply_config_change
         - script.stop: script_sync_time
         - script.stop: ble_transaction
         - script.stop: script_write_config
@@ -97,7 +98,7 @@ interval:
     then:
       - lambda: |-
           if (!id(ble_client_connectivity).state || id(g_ble_client_manual_disconnect) ||
-              grid_change().active() || id(expected_ble_reply) != 0) return;
+              config_change().active() || id(expected_ble_reply) != 0) return;
           auto &m = charger_monitor();
           if (m.recover(millis(), m.basic.seen && id(g_${charging_basic_id_prefix}_status_id) == 2)) {
             ESP_LOGW("charger", "BLE telemetry stale, reconnecting");

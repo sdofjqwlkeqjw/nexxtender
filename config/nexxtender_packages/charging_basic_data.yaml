@@ -327,7 +327,7 @@ text_sensor:
     on_notify:
       then:
         lambda: |-
-          grid_change().unplugged = x.size() >= 14 && getByte(x, 3) == 'A' && getByte(x, 2) != 2;
+          config_change().unplugged = x.size() >= 14 && getByte(x, 3) == 'A' && getByte(x, 2) != 2;
           if (x.size() < 14) { return; }
           const auto pilot = getByte(x, 3);
           if (pilot < 'A' || pilot > 'F') return;

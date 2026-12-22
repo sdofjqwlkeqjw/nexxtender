@@ -63,8 +63,78 @@ int main() {
     }
     assert(fields[17].key == 19 && fields[17].value == 511);
 
+    // Reproduce 23 -> 32 A, including the CBOR one-byte boundary.
     for (bool cbor : {false, true}) {
-        GridChange g;
+        ConfigChange c;
+        c.current = true;
+        c.cbor = c.has_cbor = cbor;
+        c.target = 32;
+        if (cbor) {
+            c.frame = char(0xb2);
+            for (int key = 1; key <= 19; ++key) {
+                if (key == 11) continue;
+                c.frame.push_back(char(key));
+                c.frame.push_back(char(key == 5 ? 23 : key == 19 ? 13 : 0));
+            }
+            c.frame += "xx";
+        } else {
+            c.frame = std::string(15, 0);
+            c.frame[0] = 50;
+            c.frame[1] = 23;
+            c.frame[3] = 6;
+        }
+        add_crc_to_data(c.frame, c.frame.size());
+        const auto before = c.frame;
+        assert(c.amps() == 23 && !c.matches());
+        assert(c.prepare() && c.matches() && c.amps() == 32);
+        auto expected = before;
+        if (cbor) expected.replace(10, 1, "\x18\x20", 2);
+        else expected[1] = 32;
+        add_crc_to_data(expected, expected.size());
+        assert(c.frame == expected);
+        c.sent = c.frame;
+        c.begin_read();
+        c.on_status(c.read_reply());
+        assert(c.expected != 0 && !c.confirmed_current());
+        c.on_data(expected);
+        assert(c.expected == 0 && c.confirmed_current());
+        c.begin_read();
+        c.on_data(expected);
+        c.on_status(cbor ? 0x5005 : 0x5002);  // late write acknowledgement
+        assert(c.expected == c.read_reply());
+        c.on_status(c.read_reply());
+        assert(c.expected == 0 && c.confirmed_current());
+        c.on_data(before);
+        assert(c.confirmed_current());
+        c.frame = before;
+        assert(!c.confirmed_current());
+        c.frame = expected;
+        assert(c.confirmed_current());
+        c.frame[2] ^= 1;  // charge mode changed despite the correct current
+        add_crc_to_data(c.frame, c.frame.size());
+        assert(c.matches() && !c.confirmed_current());
+        c.frame = expected;
+        c.target = 6;
+        assert(c.prepare() && c.amps() == 6);
+        for (int invalid : {5, 33}) {
+            c.target = invalid;
+            assert(!c.prepare());
+        }
+        c.target = 23;
+        c.frame.back() ^= 1;
+        assert(!c.prepare());
+        if (cbor) {
+            c.frame = before;
+            c.frame[10] = char(0xf5);
+            add_crc_to_data(c.frame, c.frame.size());
+            assert(!c.prepare());
+        }
+        c.finish();
+        assert(!c.active() && !c.current && c.sent.empty() && c.has_cbor == cbor);
+    }
+
+    for (bool cbor : {false, true}) {
+        ConfigChange g;
         g.cbor = cbor;
         g.frame = cbor ? map + "xx" : std::string(15, 'a');
         const size_t pos = cbor ? fields[7].offset + 2 : 4;
