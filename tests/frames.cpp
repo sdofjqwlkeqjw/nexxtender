@@ -15,6 +15,26 @@ template<class T> struct Entity {
 };
 
 int main() {
+    ChargerClockRead clock;
+    const std::string epoch("\x00\x00\x00\x68", 4);
+    constexpr int64_t now = 0x68000000;
+    clock.data(epoch);
+    assert(!clock.complete());
+    clock.popped = true;
+    assert(clock.complete() && clock.agrees(now));
+    assert(clock.agrees(now + 5) && clock.agrees(now - 5));
+    assert(!clock.agrees(now + 6) && !clock.agrees(now - 6));
+    clock.reset();
+    clock.popped = true;
+    clock.data(std::string(15, 'a'));  // old configuration
+    clock.data(epoch.substr(1));
+    clock.data(std::string(4, 0));
+    assert(!clock.complete());
+    clock.data(epoch);
+    assert(clock.agrees(now));
+    clock.reset();
+    assert(!clock.complete() && !clock.popped && clock.epoch == 0);
+
     ChargerMonitor m;
     m.connected(0);
     assert(!m.recover(59999, true));

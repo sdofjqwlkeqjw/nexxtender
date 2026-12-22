@@ -34,6 +34,22 @@ class ClockSync(unittest.TestCase):
         self.assertIn("!id(g_${generic_data_id_prefix}_time_sync_attempted)", auto[0])
         self.assertIn("!id(script_sync_time).is_running()", auto[0])
 
+    def test_clock_get_after_payload_even_without_success(self):
+        config = load_package("generic_data.yaml")
+        scripts = {s["id"]: s["then"] for s in config["script"]}
+        transaction = scripts["ble_transaction"][-1]["if"]["then"]
+        wait = transaction[-2]["wait_until"]["condition"]["lambda"]
+        self.assertIn("!id(script_write_time).is_running()", wait)
+        self.assertIn("charger_clock_read().complete()", wait)
+        self.assertIn("charger_clock_read().reset()", transaction[0]["lambda"])
+        done = transaction[-1]["lambda"]
+        self.assertEqual(done.count("id(script_read_time).execute()"), 1)
+        self.assertIn("now.is_valid() && clock.agrees(now.timestamp)", done)
+        get = scripts["script_read_time"][0]["script.execute"]
+        self.assertEqual((get["command"], get["reply"]), ("0x4002", "0x4003"))
+        data = next(t for t in config["text_sensor"] if t["id"] == "${device_name}_generic_data")
+        self.assertIn("charger_clock_read().data(x)", data["on_value"]["then"][0]["lambda"])
+
     def test_disconnect_cancels_waiting_clock(self):
         actions = load_package("ble.yaml")["ble_client"][0]["on_disconnect"]["then"]
         self.assertIn({"script.stop": "script_sync_time"}, actions)

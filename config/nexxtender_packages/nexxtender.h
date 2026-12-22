@@ -59,6 +59,26 @@ inline uint32_t getInt(const std::string &x, size_t i) {
     return getUShort(x, i) | (uint32_t(getUShort(x, i + 2)) << 16);
 }
 
+// Only accept a four-byte UTC value received during this GET. The payload
+// and POPPED may arrive in either order. Never reuse cached config bytes.
+struct ChargerClockRead {
+    bool popped = false;
+    uint32_t epoch = 0;
+    void reset() { popped = false; epoch = 0; }
+    void data(const std::string &x) {
+        if (x.size() == 4) epoch = getInt(x, 0);
+    }
+    bool complete() const { return popped && epoch != 0; }
+    bool agrees(int64_t now) const {
+        const int64_t delta = int64_t(epoch) - now;
+        return complete() && delta >= -5 && delta <= 5;
+    }
+};
+inline ChargerClockRead &charger_clock_read() {
+    static ChargerClockRead pending;
+    return pending;
+}
+
 inline int32_t getSignedInt(const std::string &x, size_t i) {
     return static_cast<int32_t>(getInt(x, i));
 }
