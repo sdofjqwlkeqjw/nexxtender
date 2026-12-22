@@ -19,7 +19,7 @@ globals:
   - id: g_${generic_data_id_prefix}_config_init
     type: bool
     initial_value: "false"
-  - id: g_${generic_data_id_prefix}_time_synced
+  - id: g_${generic_data_id_prefix}_time_sync_attempted
     type: bool
     initial_value: "false"
   - id: g_${generic_data_id_prefix}_cbor_config_changed
@@ -204,7 +204,6 @@ text_sensor:
                 return;
             case 0x4002:
                 publish_if_changed(id(${device_name}_generic_status), std::string("Time Set SUCCESS"));
-                id(g_${generic_data_id_prefix}_time_synced) = true;
                 id(unblock_ble).execute("Time Set SUCCESS");
                 id(script_read_time).execute();
                 return;
@@ -235,7 +234,7 @@ text_sensor:
                 publish_if_changed(id(${device_name}_generic_status), std::string("Config read POPPED"));
                 id(unblock_ble).execute("Config read POPPED");
                 id(script_read_generic_data).execute();
-                if (id(g_${generic_data_id_prefix}_time_synced) == false) {
+                if (!id(g_${generic_data_id_prefix}_time_sync_attempted) && !id(script_sync_time).is_running()) {
                   id(script_sync_time).execute();
                 }
                 if (id(g_${generic_data_id_prefix}_cbor_config_changed) == true) {
@@ -518,12 +517,31 @@ script:
           id: ble_transaction
           command: 0x4002
           reply: 0x4003
+  # CBOR and legacy reads can complete before the first clock ACK.
+  # Wait outside the BLE queue and keep one owner through READY/SUCCESS.
   - id: script_sync_time
+    mode: single
     then:
+      - if:
+          condition:
+            lambda: return !id(ble_client_connectivity).state;
+          then:
+            - script.stop: script_sync_time
+      - while:
+          condition:
+            lambda: return !id(esptime).utcnow().is_valid();
+          then:
+            - delay: 1s
+      - wait_until:
+          condition:
+            lambda: return !grid_change().active() && !id(ble_transaction).is_running();
+      # One automatic attempt per boot, even on timeout. Sync time can retry.
+      - lambda: id(g_${generic_data_id_prefix}_time_sync_attempted) = true;
       - script.execute:
           id: ble_transaction
           command: 0x4001
           reply: 0x4001
+      - script.wait: ble_transaction
 
   - id: script_write_time
     then:
