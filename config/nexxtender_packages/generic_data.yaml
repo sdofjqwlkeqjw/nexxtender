@@ -208,15 +208,17 @@ text_sensor:
                 id(script_write_time).execute();
                 return;
             case 0x4002:
-                publish_if_changed(id(${device_name}_generic_status), std::string("Time Set SUCCESS"));
-                id(unblock_ble).execute("Time Set SUCCESS");
-                id(script_read_time).execute();
+                // Some Home firmware never sends SUCCESS. Acknowledgement
+                // alone is insufficient to confirm the clock.
+                ESP_LOGD("ble", "Clock write acknowledged");
                 return;
-            case 0x4003:
-                publish_if_changed(id(${device_name}_generic_status), std::string("Time read POPPED"));
-                id(unblock_ble).execute("Time read POPPED");
-                id(script_read_generic_data).execute();
+            case 0x4003: {
+                auto &clock = charger_clock_read();
+                if (clock.popped) return;
+                clock.popped = true;
+                if (!clock.complete()) id(${device_name}_generic_data).update();
                 return;
+            }
             case 0x5001:
                 publish_if_changed(id(${device_name}_generic_status), std::string("Config Set READY"));
                 ESP_LOGD("I_EVSE_MAX", "%f", id(g_${generic_data_id_prefix}_i_evse_max));
@@ -268,6 +270,10 @@ text_sensor:
     #return hex_data;
     update_interval: never
     notify: true
+    on_value:
+      then:
+        - lambda: |-
+            if (id(expected_ble_reply) == 0x4003) charger_clock_read().data(x);
     on_notify:
       then:
         - lambda: |-
@@ -499,7 +505,9 @@ script:
           condition:
             lambda: return id(ble_client_connectivity).state;
           then:
-            - lambda: id(expected_ble_reply) = reply;
+            - lambda: |-
+                if (command == 0x4002) charger_clock_read().reset();
+                id(expected_ble_reply) = reply;
             - ble_client.ble_write:
                 id: ${device_name}_ble_client_id
                 service_uuid: ${ble_uuid_receive_service}
@@ -508,10 +516,44 @@ script:
                   return std::vector<uint8_t>{uint8_t(command), uint8_t(command >> 8)};
             - wait_until:
                 condition:
-                  lambda: return id(expected_ble_reply) == 0;
+                  lambda: |-
+                    if (command == 0x4001)
+                      return id(expected_ble_reply) == 0x4002 && !id(script_write_time).is_running();
+                    if (command == 0x4002) return charger_clock_read().complete();
+                    return id(expected_ble_reply) == 0;
                 timeout: 10s
             - lambda: |-
+                if (command == 0x4001 && id(expected_ble_reply) == 0x4002) {
+                  // Verify even if the GATT callback was lost. Never retry SET.
+                  if (id(script_write_time).is_running()) id(script_write_time).stop();
+                  id(expected_ble_reply) = 0;
+                  id(script_read_time).execute();
+                  return;
+                }
+                if (command == 0x4002 && charger_clock_read().complete()) {
+                  id(expected_ble_reply) = 0;
+                  const auto &clock = charger_clock_read();
+                  const auto now = id(esptime).utcnow();
+                  const std::time_t stamp = clock.epoch;
+                  std::tm local{};
+                  char text[24];
+                  if (localtime_r(&stamp, &local) && std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &local)) {
+                    id(g_${generic_data_id_prefix}_time) = text;
+                    id(${generic_data_id_prefix}_human_time).update();
+                  }
+                  const bool ok = now.is_valid() && clock.agrees(now.timestamp);
+                  if (ok) {
+                    ESP_LOGI("ble", "Clock verified, offset %lld s", (long long) stamp - now.timestamp);
+                  } else {
+                    ESP_LOGW("ble", "Clock mismatch or invalid reference, charger %lld, ESP %lld",
+                             (long long) stamp, (long long) now.timestamp);
+                  }
+                  id(${device_name}_generic_status).publish_state(ok ? "Clock verified" : "Clock unconfirmed");
+                  return;
+                }
                 if (id(expected_ble_reply) != 0) {
+                  if (command == 0x4001 || command == 0x4002)
+                    id(${device_name}_generic_status).publish_state("Clock unconfirmed");
                   ESP_LOGW("ble", "Timeout waiting for 0x%04x", id(expected_ble_reply));
                   id(expected_ble_reply) = 0;
                   if (command == 0x5004) id(script_read_config_old).execute();
@@ -591,6 +633,8 @@ script:
             // Convert the byte array into a vector
             std::vector<uint8_t> epoch_time_vector(epoch_time_bytes.begin(), epoch_time_bytes.end());
             return epoch_time_vector;
+      # Allow the charger to apply the write before issuing GET.
+      - delay: 300ms
 
 
   - id: script_write_cbor_config
@@ -656,9 +700,6 @@ script:
           if (x.empty()) { return; }
           ESP_LOGD("${device_name}_generic_data", "Status is: 0x%x", id(g_${generic_data_id_prefix}_status));
           switch(id(g_${generic_data_id_prefix}_status)) {
-            case 0x4003:
-              if (x.size() < 4) return;
-              break;
             case 0x5003:
             case 0x5006:
               if (!check_crc(x, x.length())) {
@@ -669,27 +710,6 @@ script:
             default:
               ESP_LOGD("${device_name}_generic_data", "Status not recognized: 0x%x", id(g_${generic_data_id_prefix}_status));
               break;
-          }
-          if (id(g_${generic_data_id_prefix}_status) == 0x4003) {
-            // Get the epoch time integer from ESP32
-            std::time_t current_time_epoch = std::time(nullptr);
-            int current_time_epoch_int_esp32 = static_cast<int>(current_time_epoch);
-            // Get the epoch time integer from the BLE
-            int epoch_time_int = getInt(x, 0);
-            // Convert epoch time to a human-readable format
-            std::time_t current_time_epoch_nexxtender = static_cast<std::time_t>(epoch_time_int);
-            char current_time_human_readable[20]; // Adjust size as needed
-            strftime(current_time_human_readable, sizeof(current_time_human_readable), "%Y-%m-%d %H:%M:%S", localtime(&current_time_epoch_nexxtender));
-
-            // Assign the formatted time string to the global std::string
-            id(g_${generic_data_id_prefix}_time) = std::string(current_time_human_readable);
-            id(${generic_data_id_prefix}_human_time).update();
-
-            // Log both epoch time and human-readable time
-            ESP_LOGD("${device_name}_generic_data - time", "Nexxtender Epoch Time: %d, Human Readable Time: %s", epoch_time_int, current_time_human_readable);
-            strftime(current_time_human_readable, sizeof(current_time_human_readable), "%Y-%m-%d %H:%M:%S", localtime(&current_time_epoch));
-            ESP_LOGD("${device_name}_generic_data - time", "     ESP32 Epoch Time: %d, Human Readable Time: %s", current_time_epoch_int_esp32, current_time_human_readable);
-            return;
           }
           if (id(g_${generic_data_id_prefix}_status) == 0x5006) {
 
