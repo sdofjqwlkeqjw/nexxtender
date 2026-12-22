@@ -36,6 +36,7 @@ sensor:
     accuracy_decimals: 0
     update_interval: ${charging_car_update_interval}
     lambda: |-
+      if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
       return id(g_${charging_car_id_prefix}_timestamp);
   - platform: template
     name: "${prefix_sensor}${charging_car_prefix} Current"
@@ -44,11 +45,13 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: ${charging_car_update_interval}
+    update_interval: 5s
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
+      - delta: 0.05
     lambda: |-
+      if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
       return id(g_${charging_car_id_prefix}_l1)+id(g_${charging_car_id_prefix}_l2)+id(g_${charging_car_id_prefix}_l3);
   - platform: template
     name: "${prefix_sensor}${charging_car_prefix} L1"
@@ -57,11 +60,13 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: ${charging_car_update_interval}
+    update_interval: 5s
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
+      - delta: 0.05
     lambda: |-
+      if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
       return id(g_${charging_car_id_prefix}_l1);
   - platform: template
     name: "${prefix_sensor}${charging_car_prefix} L2"
@@ -70,11 +75,13 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: ${charging_car_update_interval}
+    update_interval: 5s
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
+      - delta: 0.05
     lambda: |-
+      if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
       return id(g_${charging_car_id_prefix}_l2);
   - platform: template
     name: "${prefix_sensor}${charging_car_prefix} L3"
@@ -83,11 +90,13 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: ${charging_car_update_interval}
+    update_interval: 5s
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
+      - delta: 0.05
     lambda: |-
+      if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
       return id(g_${charging_car_id_prefix}_l3);
   - platform: template
     name: "${prefix_sensor}${charging_car_prefix} P1"
@@ -101,6 +110,7 @@ sensor:
     filters:
       - lambda: return x / 1000;
     lambda: |-
+      if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
       return id(g_${charging_car_id_prefix}_p1);
   - platform: template
     name: "${prefix_sensor}${charging_car_prefix} P2"
@@ -114,6 +124,7 @@ sensor:
     filters:
       - lambda: return x / 1000;
     lambda: |-
+      if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
       return id(g_${charging_car_id_prefix}_p2);
   - platform: template
     name: "${prefix_sensor}${charging_car_prefix} P3"
@@ -127,6 +138,7 @@ sensor:
     filters:
       - lambda: return x / 1000;
     lambda: |-
+      if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
       return id(g_${charging_car_id_prefix}_p3);
 
 text_sensor:
@@ -142,6 +154,7 @@ text_sensor:
       then:
         lambda: |-
           if (x.size() < 16) { return; }
+          charger_monitor().car.received(millis());
           logd_x("${device_name}_charging_car_data", x);
 
           id(g_${charging_car_id_prefix}_timestamp) = getInt(x, 0);

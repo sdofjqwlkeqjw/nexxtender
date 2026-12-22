@@ -11,6 +11,40 @@ inline void publish_if_changed(Entity *entity, const Value &value) {
         entity->publish_state(value);
 }
 
+// All times are ESP uptime, independent of charger clock and SNTP.
+struct ChargerFeed {
+    uint32_t last = 0;
+    uint32_t count = 0;
+    bool seen = false;
+    void reset() { seen = false; count = 0; }
+    void received(uint32_t now) { last = now; seen = true; ++count; }
+    bool fresh(uint32_t now, uint32_t limit) const { return seen && now - last < limit; }
+};
+struct ChargerMonitor {
+    ChargerFeed basic, grid, car, advanced;
+    uint32_t since = 0, recovery = 0;
+    bool cooling = false;
+    void connected(uint32_t now) {
+        since = now;
+        basic.reset(); grid.reset(); car.reset(); advanced.reset();
+    }
+    bool recover(uint32_t now, bool charging) {
+        if (cooling && now - recovery < 300000U) return false;
+        cooling = false;
+        if (now - since < 60000U) return false;
+        // An idle car may be silent. Require both notification streams to
+        // stall at idle, or loss of the grid feed during active charging.
+        if (grid.fresh(now, 60000U) || (!charging && basic.fresh(now, 60000U))) return false;
+        recovery = now;
+        cooling = true;
+        return true;
+    }
+};
+inline ChargerMonitor &charger_monitor() {
+    static ChargerMonitor monitor;
+    return monitor;
+}
+
 inline uint8_t getByte(const std::string &x, size_t i) {
     return i < x.size() ? static_cast<uint8_t>(x[i]) : 0;
 }
@@ -184,8 +218,7 @@ std::string getTimeString(int minutes) {
 }
 
 void logd_x(const char* device_name, const std::string &x) {
-    auto hex_data = format_hex_pretty((uint8_t *) x.c_str(), x.length());
-    ESP_LOGD(device_name, "%s", hex_data.c_str());
+    ESP_LOGD(device_name, "%s", format_hex_pretty((const uint8_t *) x.data(), x.size()).c_str());
 }
 
 void logd_s(const char* device_name, const std::string &x) {

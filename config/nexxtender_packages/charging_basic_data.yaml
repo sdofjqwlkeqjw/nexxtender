@@ -81,6 +81,7 @@ sensor:
     accuracy_decimals: 0
     update_interval: ${charging_basic_update_interval}
     lambda: |-
+      if (!charger_monitor().basic.fresh(millis(), 45000U)) return {};
       return id(g_${charging_basic_id_prefix}_seconds);
   - platform: template
     name: "${prefix_sensor}Energy"
@@ -94,6 +95,7 @@ sensor:
       - lambda: return x / 1000;
     update_interval: ${charging_basic_update_interval}
     lambda: |-
+      if (!charger_monitor().basic.fresh(millis(), 45000U)) return {};
       return id(g_${charging_basic_id_prefix}_energy);
   - platform: template
     name: "${prefix_sensor}Charging Phase Count"
@@ -101,9 +103,7 @@ sensor:
     icon: mdi:counter
     state_class: measurement
     accuracy_decimals: 0
-    update_interval: ${charging_basic_update_interval}
-    lambda: |-
-      return id(g_${charging_basic_id_prefix}_phase_count);
+    update_interval: never
 
 http_request:
   useragent: esphome/${device_name}
@@ -310,16 +310,12 @@ text_sensor:
     name: "${prefix_text_sensor}Discriminator"
     id: ${charging_basic_id_prefix}_discriminator
     icon: mdi:battery-charging-100
-    update_interval: ${charging_basic_update_interval}
-    lambda: |-
-      return id(g_${charging_basic_id_prefix}_discriminator);
+    update_interval: never
   - platform: template
     name: "${prefix_text_sensor}Status"
     id: ${charging_basic_id_prefix}_status
     icon: mdi:ev-station
-    update_interval: ${charging_basic_update_interval}
-    lambda: |-
-      return id(g_${charging_basic_id_prefix}_status);
+    update_interval: never
   - platform: ble_client
     id: ${device_name}_charging_basic_data
     internal: true
@@ -335,6 +331,7 @@ text_sensor:
           if (x.size() < 14) { return; }
           const auto pilot = getByte(x, 3);
           if (pilot < 'A' || pilot > 'F') return;
+          charger_monitor().basic.received(millis());
           logd_x("${device_name}_charging_basic_data", x);
 
           // Declare static variables for logging control and status change tracking
