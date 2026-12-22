@@ -19,6 +19,7 @@ ble_client:
       then:
         - lambda: |-
             ESP_LOGD("ble_client_lambda", "Connected to BLE device");
+            charger_monitor().connected(millis());
             id(${device_name}_ble_client_id)->pair();
             id(ble_client_connectivity).publish_state(true);
             id(g_${generic_data_id_prefix}_config_init) = false;
@@ -27,6 +28,7 @@ ble_client:
       then:
         - lambda: |-
             ESP_LOGD("ble_client_lambda", "Disconnected from BLE device");
+            charger_monitor().connected(millis());
             id(ble_client_connectivity).publish_state(false);
             grid_change().unplugged = false;
             if (grid_change().active()) id(grid_result).publish_state("Disconnected - unconfirmed");
@@ -88,3 +90,24 @@ sensor:
     ble_client_id: ${device_name}_ble_client_id
     name: ${prefix_switch}BLE RSSI
     update_interval: 5min
+
+interval:
+  - interval: 5s
+    then:
+      - lambda: |-
+          if (!id(ble_client_connectivity).state || id(g_ble_client_manual_disconnect) ||
+              grid_change().active() || id(expected_ble_reply) != 0) return;
+          auto &m = charger_monitor();
+          if (m.recover(millis(), m.basic.seen && id(g_${charging_basic_id_prefix}_status_id) == 2)) {
+            ESP_LOGW("charger", "BLE telemetry stale, reconnecting");
+            // Leave enabled. on_disconnect restarts scanning for auto-connect.
+            id(${device_name}_ble_client_id)->disconnect();
+          }
+  - interval: 60s
+    then:
+      - lambda: |-
+          if (!id(ble_client_connectivity).state) return;
+          auto &m = charger_monitor();
+          ESP_LOGI("charger", "Valid frames since connect or last report: basic=%u grid=%u car=%u advanced=%u",
+                   unsigned(m.basic.count), unsigned(m.grid.count), unsigned(m.car.count), unsigned(m.advanced.count));
+          m.basic.count = m.grid.count = m.car.count = m.advanced.count = 0;

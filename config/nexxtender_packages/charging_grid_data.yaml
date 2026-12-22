@@ -28,6 +28,7 @@ sensor:
     accuracy_decimals: 0
     update_interval: ${charging_grid_update_interval}
     lambda: |-
+      if (!charger_monitor().grid.fresh(millis(), 45000U)) return {};
       return id(g_${charging_grid_id_prefix}_timestamp);
   - platform: template
     name: "${prefix_sensor}${charging_grid_prefix} L1"
@@ -36,11 +37,13 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: ${charging_grid_update_interval}
+    update_interval: 5s
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
+      - delta: 0.05
     lambda: |-
+      if (!charger_monitor().grid.fresh(millis(), 45000U)) return {};
       return id(g_${charging_grid_id_prefix}_l1);
   - platform: template
     name: "${prefix_sensor}${charging_grid_prefix} L2"
@@ -49,11 +52,13 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: ${charging_grid_update_interval}
+    update_interval: 5s
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
+      - delta: 0.05
     lambda: |-
+      if (!charger_monitor().grid.fresh(millis(), 45000U)) return {};
       return id(g_${charging_grid_id_prefix}_l2);
   - platform: template
     name: "${prefix_sensor}${charging_grid_prefix} L3"
@@ -62,11 +67,13 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: ${charging_grid_update_interval}
+    update_interval: 5s
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
+      - delta: 0.05
     lambda: |-
+      if (!charger_monitor().grid.fresh(millis(), 45000U)) return {};
       return id(g_${charging_grid_id_prefix}_l3);
   - platform: template
     name: "${prefix_sensor}${charging_grid_prefix} Consumed"
@@ -76,8 +83,11 @@ sensor:
     unit_of_measurement: W
     state_class: measurement
     accuracy_decimals: 0
-    update_interval: ${charging_grid_update_interval}
+    update_interval: 5s
+    filters:
+      - delta: 0.05
     lambda: |-
+      if (!charger_monitor().grid.fresh(millis(), 45000U)) return {};
       return id(g_${charging_grid_id_prefix}_consumed);
   - platform: template
     name: "${prefix_sensor}${charging_grid_prefix} Interval"
@@ -88,6 +98,7 @@ sensor:
     disabled_by_default: true
     update_interval: ${charging_grid_update_interval}
     lambda: |-
+      if (!charger_monitor().grid.fresh(millis(), 45000U)) return {};
       return id(g_${charging_grid_id_prefix}_interval);
 
 text_sensor:
@@ -103,6 +114,7 @@ text_sensor:
       then:
         lambda: |-
           if (x.size() < 14) { return; }
+          charger_monitor().grid.received(millis());
           logd_x("${device_name}_charging_grid_data", x);
 
           // Check if we have read the config

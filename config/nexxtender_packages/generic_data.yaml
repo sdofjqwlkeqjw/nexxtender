@@ -262,6 +262,7 @@ text_sensor:
     #std::string hex_data = format_hex_pretty((uint8_t *) x.c_str(), x.length());
     #ESP_LOGD("${device_name}_generic_data", "Status is: %d", id(g_${generic_data_id_prefix}_status));
     #return hex_data;
+    update_interval: never
     notify: true
     on_notify:
       then:

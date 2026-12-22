@@ -15,6 +15,21 @@ template<class T> struct Entity {
 };
 
 int main() {
+    ChargerMonitor m;
+    m.connected(0);
+    assert(!m.recover(59999, true));
+    m.basic.received(59999);
+    assert(!m.recover(60000, false));
+    assert(m.recover(60000, true));
+    m.connected(61000);
+    assert(!m.basic.seen && !m.recover(359999, false));
+    assert(m.recover(360000, false));
+    m.connected(370000);
+    m.grid.received(659999);
+    assert(!m.recover(660000, true));
+    m.grid.received(UINT32_MAX - 100);
+    assert(m.grid.fresh(200, 302));
+    assert(!m.grid.fresh(200, 301));
     Entity<float> phases;
     Entity<std::string> status;
     for (int i = 0; i < 3000; ++i) {
