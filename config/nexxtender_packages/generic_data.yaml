@@ -384,7 +384,7 @@ script:
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
           service_uuid: ${ble_uuid_receive_service}
-          characteristic_uuid: ${ble_uuid_generic_command}
+          characteristic_uuid: ${ble_uuid_generic_data}
           value: !lambda |-
             auto &g = config_change();
             return std::vector<uint8_t>(g.frame.begin(), g.frame.end());
