@@ -85,6 +85,32 @@ int main() {
     frames.report_last_frame(&stamp, 4000, TestClock{100});
     assert(stamp.state == "98");
 
+    ChargerFeed stream;
+    assert(!stream.expire(100000, true));
+    stream.received(5000);
+    assert(!stream.expire(49999, false));
+    assert(stream.expire(50000, false));
+    assert(!stream.expire(50001, false) && !stream.expire(50001, true));
+    assert(stream.fresh(50001, 60000));  // reconnect has a separate threshold
+    stream.received(50002);
+    assert(stream.expire(50003, true));
+    stream.reset();
+    assert(!stream.expire(60000, true));
+    stream.received(UINT32_MAX - 100);
+    assert(!stream.expire(44898, false) && stream.expire(44899, false));
+
+    ChargerMonitor polls;
+    polls.connected(UINT32_MAX - 100);
+    assert(polls.due(0, polls.last_rssi_poll, 300000));
+    assert(!polls.due(14898, polls.last_power_poll, 15000));
+    assert(polls.due(14899, polls.last_power_poll, 15000));
+    assert(!polls.due(14900, polls.last_power_poll, 15000));
+    assert(!polls.due(299999, polls.last_rssi_poll, 300000));
+    assert(polls.due(300000, polls.last_rssi_poll, 300000));
+    polls.info_index = 4;
+    polls.connected(350000);
+    assert(polls.info_index == 0 && !polls.due(350000, polls.last_power_poll, 15000));
+
     ChargerMonitor m;
     m.connected(0);
     assert(!m.recover(59999, true));

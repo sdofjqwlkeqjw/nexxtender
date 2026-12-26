@@ -10,12 +10,6 @@ substitutions:
 globals:
   - id: g_${charging_advanced_id_prefix}_timestamp
     type: int
-  - id: g_${charging_advanced_id_prefix}_i_available
-    type: int
-  - id: g_${charging_advanced_id_prefix}_grid_power
-    type: int
-  - id: g_${charging_advanced_id_prefix}_car_power
-    type: int
 
 sensor:
   - platform: template
@@ -37,10 +31,7 @@ sensor:
     unit_of_measurement: A
     state_class: measurement
     accuracy_decimals: 0
-    update_interval: 15s
-    lambda: |-
-      if (!charger_monitor().advanced.fresh(millis(), 45000U)) return {};
-      return id(g_${charging_advanced_id_prefix}_i_available);
+    update_interval: never
   - platform: template
     name: "${prefix_sensor}Grid Power"
     id: ${charging_advanced_id_prefix}_grid_power
@@ -49,10 +40,7 @@ sensor:
     unit_of_measurement: W
     state_class: measurement
     accuracy_decimals: 0
-    update_interval: 15s
-    lambda: |-
-      if (!charger_monitor().advanced.fresh(millis(), 45000U)) return {};
-      return id(g_${charging_advanced_id_prefix}_grid_power);
+    update_interval: never
   - platform: integration
     name: "${prefix_sensor}${charging_advanced_prefix} Grid Energy"
     sensor: ${charging_advanced_id_prefix}_grid_power
@@ -114,13 +102,10 @@ sensor:
     device_class: power
     unit_of_measurement: kW
     state_class: measurement
-    update_interval: 15s
+    update_interval: never
     accuracy_decimals: 2
     filters:
       - lambda: return x / 1000;
-    lambda: |-
-      if (!charger_monitor().advanced.fresh(millis(), 45000U)) return {};
-      return id(g_${charging_advanced_id_prefix}_car_power);
 
 text_sensor:
   - platform: template
@@ -129,7 +114,7 @@ text_sensor:
     icon: mdi:speedometer
     update_interval: ${charging_advanced_update_interval}
     lambda: |-
-      if (!charger_monitor().advanced.fresh(millis(), 45000U) || !charger_monitor().car.fresh(millis(), 45000U) || !charger_monitor().basic.seen) return {};
+      if (!charger_monitor().advanced.fresh(millis(), 45000U) || !charger_monitor().car.fresh(millis(), 45000U) || !charger_monitor().basic.fresh(millis(), 45000U)) return {};
       if (!std::isfinite(id(${charging_car_id_prefix}_current)->state) ||
           !std::isfinite(id(${charging_basic_id_prefix}_phase_count)->state)) return {};
       int power = id(${charging_car_id_prefix}_current)->state;
@@ -161,7 +146,7 @@ text_sensor:
     ble_client_id: ${device_name}_ble_client_id
     service_uuid: ${ble_uuid_receive_service}
     characteristic_uuid: ${ble_uuid_charging_advanced_characteristic}
-    update_interval: 15s
+    update_interval: never
     on_value:
       then:
         lambda: |-
@@ -170,6 +155,7 @@ text_sensor:
           logd_x("${device_name}_charging_advanced_data", x);
 
           id(g_${charging_advanced_id_prefix}_timestamp) = getInt(x, 0);
-          id(g_${charging_advanced_id_prefix}_i_available) = getShort(x, 4);
-          id(g_${charging_advanced_id_prefix}_grid_power) = getSignedInt(x, 6);
-          id(g_${charging_advanced_id_prefix}_car_power) = getSignedInt(x, 10);
+          publish_if_changed(id(${charging_advanced_id_prefix}_i_available), getShort(x, 4));
+          // Integrate every real sample, including unchanged grid power.
+          id(${charging_advanced_id_prefix}_grid_power).publish_state(getSignedInt(x, 6));
+          id(${charging_advanced_id_prefix}_car_power).publish_state(getSignedInt(x, 10));

@@ -52,34 +52,9 @@ ble_client:
               ++ble_recovery().drops;
             }
             charger_monitor().report_last_frame(id(last_ble_frame), millis(), id(esptime).now());
+            id(expire_telemetry).execute(true);
             charger_monitor().connected(millis());
             id(ble_client_connectivity).publish_state(false);
-            id(${charging_basic_id_prefix}_seconds).publish_state(NAN);
-            id(${charging_basic_id_prefix}_energy).publish_state(NAN);
-            id(${charging_basic_id_prefix}_phase_count).publish_state(NAN);
-            id(${charging_advanced_id_prefix}_timestamp).publish_state(NAN);
-            id(${charging_advanced_id_prefix}_i_available).publish_state(NAN);
-            id(${charging_advanced_id_prefix}_grid_power).publish_state(NAN);
-            id(${charging_advanced_id_prefix}_car_power).publish_state(NAN);
-            id(${charging_car_id_prefix}_timestamp).publish_state(NAN);
-            id(${charging_car_id_prefix}_current).publish_state(NAN);
-            id(${charging_car_id_prefix}_l1).publish_state(NAN);
-            id(${charging_car_id_prefix}_l2).publish_state(NAN);
-            id(${charging_car_id_prefix}_l3).publish_state(NAN);
-            id(${charging_car_id_prefix}_p1).publish_state(NAN);
-            id(${charging_car_id_prefix}_p2).publish_state(NAN);
-            id(${charging_car_id_prefix}_p3).publish_state(NAN);
-            id(${charging_grid_id_prefix}_timestamp).publish_state(NAN);
-            id(${charging_grid_id_prefix}_l1).publish_state(NAN);
-            id(${charging_grid_id_prefix}_l2).publish_state(NAN);
-            id(${charging_grid_id_prefix}_l3).publish_state(NAN);
-            id(${charging_grid_id_prefix}_consumed).publish_state(NAN);
-            id(${charging_grid_id_prefix}_interval).publish_state(NAN);
-            id(grid_power_consumed).publish_state(NAN);
-            id(grid_power_produced).publish_state(NAN);
-            id(${charging_basic_id_prefix}_status).publish_state("unknown");
-            id(${charging_basic_id_prefix}_discriminator).publish_state("unknown");
-            id(${charging_advanced_id_prefix}_car_power_mode).publish_state("unknown");
             config_change().unplugged = false;
             if (config_change().current) id(current_result).publish_state("Disconnected - unconfirmed");
             else if (config_change().active()) id(grid_result).publish_state("Disconnected - unconfirmed");
@@ -156,19 +131,20 @@ sensor:
     name: "${prefix_sensor}BLE Disconnects"
     entity_category: diagnostic
     accuracy_decimals: 0
-    update_interval: 30s
-    lambda: return ble_recovery().drops;
+    id: ble_drops
+    update_interval: never
   - platform: template
     name: "${prefix_sensor}BLE Recovery Attempts"
     entity_category: diagnostic
     accuracy_decimals: 0
-    update_interval: 30s
-    lambda: return ble_recovery().attempts;
+    id: ble_attempts
+    update_interval: never
   - platform: ble_client
+    id: charger_ble_rssi
     type: rssi
     ble_client_id: ${device_name}_ble_client_id
     name: ${prefix_switch}BLE RSSI
-    update_interval: 5min
+    update_interval: never
 
 text_sensor:
   - platform: template
@@ -176,6 +152,55 @@ text_sensor:
     id: last_ble_frame
     entity_category: diagnostic
     update_interval: never
+
+script:
+  - id: expire_telemetry
+    parameters:
+      force: bool
+    then:
+      - lambda: |-
+          auto &m = charger_monitor();
+          const uint32_t now = millis();
+          const bool basic = m.basic.expire(now, force);
+          const bool grid = m.grid.expire(now, force);
+          const bool car = m.car.expire(now, force);
+          const bool advanced = m.advanced.expire(now, force);
+          if (basic) {
+            config_change().unplugged = false;
+            id(${charging_basic_id_prefix}_seconds).publish_state(NAN);
+            id(${charging_basic_id_prefix}_energy).publish_state(NAN);
+            id(${charging_basic_id_prefix}_phase_count).publish_state(NAN);
+            id(${charging_basic_id_prefix}_status).publish_state("unknown");
+            id(${charging_basic_id_prefix}_discriminator).publish_state("unknown");
+          }
+          if (grid) {
+            id(${charging_grid_id_prefix}_timestamp).publish_state(NAN);
+            id(${charging_grid_id_prefix}_l1).publish_state(NAN);
+            id(${charging_grid_id_prefix}_l2).publish_state(NAN);
+            id(${charging_grid_id_prefix}_l3).publish_state(NAN);
+            id(${charging_grid_id_prefix}_consumed).publish_state(NAN);
+            id(${charging_grid_id_prefix}_interval).publish_state(NAN);
+          }
+          if (car) {
+            id(${charging_car_id_prefix}_timestamp).publish_state(NAN);
+            id(${charging_car_id_prefix}_current).publish_state(NAN);
+            id(${charging_car_id_prefix}_l1).publish_state(NAN);
+            id(${charging_car_id_prefix}_l2).publish_state(NAN);
+            id(${charging_car_id_prefix}_l3).publish_state(NAN);
+            id(${charging_car_id_prefix}_p1).publish_state(NAN);
+            id(${charging_car_id_prefix}_p2).publish_state(NAN);
+            id(${charging_car_id_prefix}_p3).publish_state(NAN);
+          }
+          if (advanced) {
+            id(${charging_advanced_id_prefix}_timestamp).publish_state(NAN);
+            id(${charging_advanced_id_prefix}_i_available).publish_state(NAN);
+            id(${charging_advanced_id_prefix}_grid_power).publish_state(NAN);
+            id(${charging_advanced_id_prefix}_car_power).publish_state(NAN);
+            id(grid_power_consumed).publish_state(NAN);
+            id(grid_power_produced).publish_state(NAN);
+          }
+          if (basic || car || advanced)
+            publish_if_changed(id(${charging_advanced_id_prefix}_car_power_mode), std::string("unknown"));
 
 interval:
   - interval: 5s
@@ -189,6 +214,9 @@ interval:
           const bool pending = config_change().active() || id(expected_ble_reply) ||
                                id(ble_transaction).is_running();
           const uint32_t now = millis();
+          if (online) id(expire_telemetry).execute(false);
+          publish_if_changed(id(ble_drops), float(r.drops));
+          publish_if_changed(id(ble_attempts), float(r.attempts));
           switch (r.tick(now, enabled, online, m.grid.fresh(now, 60000), pending)) {
             case BleRecovery::REBOOT:
               ESP_LOGE("charger", "BLE offline for 10 minutes, restarting ESP");
@@ -218,12 +246,32 @@ interval:
             default: break;
           }
           if (!enabled || !online || pending || r.aborting) return;
-          if (m.recover(millis(), m.basic.seen && id(g_${charging_basic_id_prefix}_status_id) == 2)) {
+          if (m.recover(now, m.basic.seen && id(g_${charging_basic_id_prefix}_status_id) == 2)) {
             ESP_LOGW("charger", "BLE telemetry stale, reconnecting");
             // Leave enabled. on_disconnect restarts scanning for auto-connect.
             r.transition(now);
             r.aborting = true;
             client->disconnect();
+            return;
+          }
+          // Do not compete with configuration or clock transactions.
+          if (!client->connected()) return;
+          if (m.due(now, m.last_power_poll, 15000U))
+            id(${device_name}_charging_advanced_data).update();
+          else if (m.due(now, m.last_rssi_poll, 300000U))
+            id(charger_ble_rssi).update();
+          else if (now - m.since >= 30000U && m.info_index < 4) {
+            // Retry a missing discovery read once. Never burst several GATT reads.
+            auto retry = [](auto *sensor) {
+              if (sensor->state.empty() && sensor->node_state == esphome::esp32_ble_tracker::ClientState::ESTABLISHED)
+                sensor->update();
+            };
+            switch (m.info_index++) {
+              case 0: retry(id(${device_information_id_prefix}_firmware_revision)); break;
+              case 1: retry(id(${device_information_id_prefix}_model_number)); break;
+              case 2: retry(id(${device_information_id_prefix}_serial_number)); break;
+              case 3: retry(id(${device_information_id_prefix}_hardware_revision)); break;
+            }
           }
   - interval: 60s
     then:
@@ -231,6 +279,6 @@ interval:
           if (!id(ble_client_connectivity).state) return;
           auto &m = charger_monitor();
           m.report_last_frame(id(last_ble_frame), millis(), id(esptime).now());
-          ESP_LOGI("charger", "Valid frames since connect or last report: basic=%u grid=%u car=%u advanced=%u",
+          ESP_LOGD("charger", "Valid frames since connect or last report: basic=%u grid=%u car=%u advanced=%u",
                    unsigned(m.basic.count), unsigned(m.grid.count), unsigned(m.car.count), unsigned(m.advanced.count));
           m.basic.count = m.grid.count = m.car.count = m.advanced.count = 0;

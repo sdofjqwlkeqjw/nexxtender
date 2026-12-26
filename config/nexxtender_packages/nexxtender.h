@@ -15,10 +15,16 @@ inline void publish_if_changed(Entity *entity, const Value &value) {
 struct ChargerFeed {
     uint32_t last = 0;
     uint32_t count = 0;
-    bool seen = false;
-    void reset() { seen = false; count = 0; }
-    void received(uint32_t now) { last = now; seen = true; ++count; }
+    bool seen = false, expired = false;
+    void reset() { seen = expired = false; count = 0; }
+    void received(uint32_t now) { last = now; expired = false; seen = true; ++count; }
     bool fresh(uint32_t now, uint32_t limit) const { return seen && now - last < limit; }
+    // Preserve last and seen for reporting and the longer reconnect timeout.
+    bool expire(uint32_t now, bool force) {
+        if (!seen || expired || (!force && now - last < 45000U)) return false;
+        expired = true;
+        return true;
+    }
 };
 // One recovery reboot per outage. A new boot starts disarmed and must
 // receive fresh grid data after ten minutes online to arm the next one.
@@ -71,8 +77,17 @@ struct ChargerMonitor {
     ChargerFeed basic, grid, car, advanced;
     uint32_t since = 0, recovery = 0;
     bool cooling = false;
+    uint8_t info_index = 0;
+    uint32_t last_power_poll = 0, last_rssi_poll = 0;
+    static bool due(uint32_t now, uint32_t &last, uint32_t interval) {
+        if (now - last < interval) return false;
+        last = now;
+        return true;
+    }
     void connected(uint32_t now) {
-        since = now;
+        info_index = 0;
+        since = last_power_poll = now;  // discovery already requests power
+        last_rssi_poll = now - 300000U;
         basic.reset(); grid.reset(); car.reset(); advanced.reset();
     }
     // ISO text preserves seconds. A float epoch would round to ~2 minutes.

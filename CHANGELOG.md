@@ -1,6 +1,13 @@
 # Changelog
 
-## v6.0.2 (unreleased)
+## v6.0.3 (unreleased)
+
+- Feed car and grid measurements directly from BLE notifications. Keep the existing units and delta filters. Power samples still reach the energy integrator even when unchanged.
+- Read static device information on discovery with one retry for missing values. Pause scheduled power and RSSI reads during disconnects and configuration or clock transactions.
+- Mark only affected measurements unknown after 45 seconds without data, checked every five seconds. Require recent unplugged telemetry before changing grid type.
+- Skip unneeded template updates and disabled reporting work. Keep frame counters at debug level and omit session payloads from retry logs.
+
+## v6.0.2
 
 - Resume continuous scanning after an unexpected disconnect. Check the scanner every minute and cycle the BLE client and running scan every three minutes offline. Turning the BLE switch off suspends recovery.
 - Disconnect after two minutes of continuously blocked transactions. After ten minutes offline, allow one ESP restart only if fresh grid telemetry was seen at least ten minutes into a connection since boot. Recovery sends no start or stop commands.

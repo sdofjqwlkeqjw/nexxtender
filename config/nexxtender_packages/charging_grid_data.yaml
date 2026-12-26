@@ -5,17 +5,9 @@ substitutions:
   charging_grid_update_interval: 60s
 
 globals:
-  - id: g_${charging_grid_id_prefix}_consumed
-    type: int
   - id: g_${charging_grid_id_prefix}_interval
     type: int
   - id: g_${charging_grid_id_prefix}_timestamp
-    type: int
-  - id: g_${charging_grid_id_prefix}_l1
-    type: int
-  - id: g_${charging_grid_id_prefix}_l2
-    type: int
-  - id: g_${charging_grid_id_prefix}_l3
     type: int
 
 sensor:
@@ -37,14 +29,11 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: 5s
+    update_interval: never
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
       - delta: 0.05
-    lambda: |-
-      if (!charger_monitor().grid.fresh(millis(), 45000U)) return {};
-      return id(g_${charging_grid_id_prefix}_l1);
   - platform: template
     name: "${prefix_sensor}${charging_grid_prefix} L2"
     id: ${charging_grid_id_prefix}_l2
@@ -52,14 +41,11 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: 5s
+    update_interval: never
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
       - delta: 0.05
-    lambda: |-
-      if (!charger_monitor().grid.fresh(millis(), 45000U)) return {};
-      return id(g_${charging_grid_id_prefix}_l2);
   - platform: template
     name: "${prefix_sensor}${charging_grid_prefix} L3"
     id: ${charging_grid_id_prefix}_l3
@@ -67,14 +53,11 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: 5s
+    update_interval: never
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
       - delta: 0.05
-    lambda: |-
-      if (!charger_monitor().grid.fresh(millis(), 45000U)) return {};
-      return id(g_${charging_grid_id_prefix}_l3);
   - platform: template
     name: "${prefix_sensor}${charging_grid_prefix} Consumed"
     id: ${charging_grid_id_prefix}_consumed
@@ -83,12 +66,9 @@ sensor:
     unit_of_measurement: W
     state_class: measurement
     accuracy_decimals: 0
-    update_interval: 5s
+    update_interval: never
     filters:
       - delta: 0.05
-    lambda: |-
-      if (!charger_monitor().grid.fresh(millis(), 45000U)) return {};
-      return id(g_${charging_grid_id_prefix}_consumed);
   - platform: template
     name: "${prefix_sensor}${charging_grid_prefix} Interval"
     id: ${charging_grid_id_prefix}_interval
@@ -124,10 +104,12 @@ text_sensor:
           }
 
           id(g_${charging_grid_id_prefix}_timestamp) = getInt(x, 0);
-          id(g_${charging_grid_id_prefix}_l1) = getShort(x, 4);
-          id(g_${charging_grid_id_prefix}_l2) = getShort(x, 6);
-          id(g_${charging_grid_id_prefix}_l3) = getShort(x, 8);
-          id(g_${charging_grid_id_prefix}_consumed) = getShort(x, 10);
+          // Feed the existing scale and delta filters once per valid notification.
+          const int l1 = getShort(x, 4), l2 = getShort(x, 6), l3 = getShort(x, 8);
+          id(${charging_grid_id_prefix}_l1).publish_state(l1);
+          id(${charging_grid_id_prefix}_l2).publish_state(l2);
+          id(${charging_grid_id_prefix}_l3).publish_state(l3);
+          id(${charging_grid_id_prefix}_consumed).publish_state(getShort(x, 10));
 
           // Interval is a counter that goes from 0->900 (15 minutes)
           id(g_${charging_grid_id_prefix}_interval) = getUShort(x, 12);
