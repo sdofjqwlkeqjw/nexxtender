@@ -31,13 +31,17 @@ globals:
   - id: g_${generic_data_id_prefix}_time
     type: std::string
   - id: g_${generic_data_id_prefix}_week_start
-    type: std::string
+    type: int
+    initial_value: "-1"
   - id: g_${generic_data_id_prefix}_week_end
-    type: std::string
+    type: int
+    initial_value: "-1"
   - id: g_${generic_data_id_prefix}_weekend_start
-    type: std::string
+    type: int
+    initial_value: "-1"
   - id: g_${generic_data_id_prefix}_weekend_end
-    type: std::string
+    type: int
+    initial_value: "-1"
   - id: g_${generic_data_id_prefix}_cbor_config
     type: std::string
     initial_value: ""
@@ -143,18 +147,18 @@ text_sensor:
     icon: mdi:calendar
     update_interval: ${generic_data_update_interval}
     lambda: |-
-      char time_string[20];
-      sprintf(time_string, "%s - %s", id(g_${generic_data_id_prefix}_week_start).c_str(), id(g_${generic_data_id_prefix}_week_end).c_str());
-      return optional<std::string>(time_string);
+      const int start = id(g_${generic_data_id_prefix}_week_start), end = id(g_${generic_data_id_prefix}_week_end);
+      if (!(start == 0 && end == 1439) && !id(esptime).now().is_valid()) return {};
+      return schedule_text(start, end, ESPTime::timezone_offset() / 60);
   - platform: template
     name: "${prefix_text_sensor}Weekend schema"
     id: ${generic_data_id_prefix}_weekend_schema
     icon: mdi:calendar
     update_interval: ${generic_data_update_interval}
     lambda: |-
-      char time_string[20];
-      sprintf(time_string, "%s - %s", id(g_${generic_data_id_prefix}_weekend_start).c_str(), id(g_${generic_data_id_prefix}_weekend_end).c_str());
-      return optional<std::string>(time_string);
+      const int start = id(g_${generic_data_id_prefix}_weekend_start), end = id(g_${generic_data_id_prefix}_weekend_end);
+      if (!(start == 0 && end == 1439) && !id(esptime).now().is_valid()) return {};
+      return schedule_text(start, end, ESPTime::timezone_offset() / 60);
   - platform: template
     name: "${prefix_text_sensor}Generic Status"
     id: ${device_name}_generic_status
@@ -764,10 +768,10 @@ script:
               id(g_${generic_data_id_prefix}_i_min) = getInt8(x, 3);
               value_string = grid_name(getByte(x, 4));
               publish_if_changed(id(${generic_data_id_prefix}_connection_type), value_string);
-              id(g_${generic_data_id_prefix}_week_start) = getTimeString(getShort(x, 5));
-              id(g_${generic_data_id_prefix}_week_end) = getTimeString(getShort(x, 7));
-              id(g_${generic_data_id_prefix}_weekend_start) = getTimeString(getShort(x, 9));
-              id(g_${generic_data_id_prefix}_weekend_end) = getTimeString(getShort(x, 11));
+              id(g_${generic_data_id_prefix}_week_start) = schedule_minute(getShort(x, 5));
+              id(g_${generic_data_id_prefix}_week_end) = schedule_minute(getShort(x, 7));
+              id(g_${generic_data_id_prefix}_weekend_start) = schedule_minute(getShort(x, 9));
+              id(g_${generic_data_id_prefix}_weekend_end) = schedule_minute(getShort(x, 11));
               id(${generic_data_id_prefix}_week_schema).update();
               id(${generic_data_id_prefix}_weekend_schema).update();
             } else {
@@ -848,22 +852,23 @@ script:
                     case 11: //blePin(11),
                         break;
                     case 12: //touWeekStart(12)
-                        id(g_${generic_data_id_prefix}_week_start) = getTimeString(value);
+                        id(g_${generic_data_id_prefix}_week_start) = schedule_minute(value);
                         ESP_LOGI("_week_start", "Total minutes: %llu", value);
                         break;
                     case 13: //touWeekStop(13)
-                        id(g_${generic_data_id_prefix}_week_end) = getTimeString(value);
+                        id(g_${generic_data_id_prefix}_week_end) = schedule_minute(value);
                         ESP_LOGI("_week_end", "Total minutes: %llu", value);
                         break;
                     case 14: //touWeekendStart(14), 0
-                        id(g_${generic_data_id_prefix}_weekend_start) = getTimeString(value);
+                        id(g_${generic_data_id_prefix}_weekend_start) = schedule_minute(value);
                         ESP_LOGI("_weekend_start", "Total minutes: %llu", value);
                         break;
                     case 15: //touWeekendStop(15), 0
-                        id(g_${generic_data_id_prefix}_weekend_end) = getTimeString(value);
+                        id(g_${generic_data_id_prefix}_weekend_end) = schedule_minute(value);
                         ESP_LOGI("_weekend_end", "Total minutes: %llu", value);
                         break;
                     case 16: //timezone(16), 0
+                        ESP_LOGD("schedule", "Charger timezone field: %llu", value);
                         break;
                     case 17: //relayOffPeriod(17), 5
                         break;
@@ -884,6 +889,8 @@ script:
                   }
           }
 
+          id(${generic_data_id_prefix}_week_schema).update();
+          id(${generic_data_id_prefix}_weekend_schema).update();
           const float limit = id(g_${generic_data_id_prefix}_peak_consumption_limit);
           if (!id(g_${generic_data_id_prefix}_peak_consumption_limit_set) ||
               !(limit >= 1 && limit <= 40) || limit != static_cast<int>(limit)) return;

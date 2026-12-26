@@ -20,6 +20,53 @@ struct ChargerFeed {
     void received(uint32_t now) { last = now; seen = true; ++count; }
     bool fresh(uint32_t now, uint32_t limit) const { return seen && now - last < limit; }
 };
+// One recovery reboot per outage. A new boot starts disarmed and must
+// receive fresh grid data after ten minutes online to arm the next one.
+struct BleRecovery {
+    enum Action { NONE, SCAN, RESET_CLIENT, REBOOT, ABORT };
+    uint32_t since = 0, last_scan = 0, last_reset = 0, busy_since = 0;
+    uint32_t drops = 0, attempts = 0;
+    bool armed = false, busy = false, aborting = false;
+    void transition(uint32_t now) {
+        since = last_scan = last_reset = now;
+        busy = aborting = false;
+    }
+    Action tick(uint32_t now, bool enabled, bool online, bool fresh, bool pending) {
+        if (!enabled) {
+            transition(now);
+            armed = false;
+            return NONE;
+        }
+        if (online && !aborting) {
+            if (fresh && now - since >= 600000U) armed = true;
+            if (pending && !busy) busy_since = now;
+            busy = pending;
+            if (busy && now - busy_since >= 120000U) {
+                transition(now);
+                aborting = true;
+                return ABORT;
+            }
+            return NONE;
+        }
+        if (armed && now - since >= 600000U) {
+            armed = false;
+            return REBOOT;
+        }
+        if (now - last_reset >= 180000U) {
+            last_scan = last_reset = now;
+            ++attempts;
+            return RESET_CLIENT;
+        }
+        if (now - last_scan >= 60000U) {
+            last_scan = now;
+            ++attempts;
+            return SCAN;
+        }
+        return NONE;
+    }
+};
+inline BleRecovery &ble_recovery() { static BleRecovery recovery; return recovery; }
+
 struct ChargerMonitor {
     ChargerFeed basic, grid, car, advanced;
     uint32_t since = 0, recovery = 0;
@@ -27,6 +74,17 @@ struct ChargerMonitor {
     void connected(uint32_t now) {
         since = now;
         basic.reset(); grid.reset(); car.reset(); advanced.reset();
+    }
+    // ISO text preserves seconds. A float epoch would round to ~2 minutes.
+    template<class Entity, class Clock>
+    void report_last_frame(Entity *sensor, uint32_t now, Clock clock) const {
+        if (!clock.is_valid()) return;
+        uint32_t age = UINT32_MAX;
+        for (auto *feed : {&basic, &grid, &car, &advanced})
+            if (feed->seen && now - feed->last < age) age = now - feed->last;
+        if (age == UINT32_MAX) return;
+        auto local = Clock::from_epoch_local(clock.timestamp - age / 1000);
+        publish_if_changed(sensor, local.strftime("%Y-%m-%d %H:%M:%S"));
     }
     bool recover(uint32_t now, bool charging) {
         if (cooling && now - recovery < 300000U) return false;
@@ -293,13 +351,16 @@ inline ConfigChange &config_change() {
     return change;
 }
 
-std::string getTimeString(int minutes) {
-    char time_string[20];
-    minutes += 60; // add 1 hour due to timezone
-    int hours = minutes / 60;
-    int remaining_minutes = minutes % 60;
-    std::snprintf(time_string, sizeof(time_string), "%dh%02d", hours, remaining_minutes);
-    return std::string(time_string);
+// Display only. Keep the charger payload intact, including all-day ranges.
+inline int schedule_minute(uint64_t raw) { return raw < 1440 ? int(raw) : -1; }
+inline std::string schedule_text(int start, int end, int offset) {
+    if (start < 0 || start >= 1440 || end < 0 || end >= 1440) return "unknown";
+    if (start == 0 && end == 1439) return "0h00 - 23h59";
+    auto local = [offset](int m) { return (m + offset % 1440 + 1440) % 1440; };
+    const int a = local(start), b = local(end);
+    char out[20];
+    std::snprintf(out, sizeof(out), "%dh%02d - %dh%02d", a/60, a%60, b/60, b%60);
+    return out;
 }
 
 void logd_x(const char* device_name, const std::string &x) {

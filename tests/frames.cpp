@@ -15,6 +15,39 @@ template<class T> struct Entity {
 };
 
 int main() {
+    assert(schedule_text(0, 1439, 60) == "0h00 - 23h59");
+    assert(schedule_text(0, 1439, 120) == "0h00 - 23h59");
+    assert(schedule_text(1320, 420, 60) == "23h00 - 8h00");
+    assert(schedule_text(1320, 420, 120) == "0h00 - 9h00");
+    assert(schedule_text(120, 1439, 60) == "3h00 - 0h59");
+    assert(schedule_text(5, 65, -60) == "23h05 - 0h05");
+    assert(schedule_minute(1440) == -1 && schedule_minute(UINT64_MAX) == -1);
+    assert(schedule_text(-1, 0, 0) == "unknown");
+
+    using R = BleRecovery;
+    R r;
+    auto offline = [&](uint32_t t) { return r.tick(t, true, false, false, false); };
+    assert(offline(59999) == R::NONE);
+    assert(offline(60000) == R::SCAN);
+    assert(offline(180000) == R::RESET_CLIENT);
+    assert(offline(600000) == R::RESET_CLIENT);  // never connected: no restart loop
+    r.transition(610000);
+    assert(r.tick(1210000, true, true, true, false) == R::NONE && r.armed);
+    r.transition(1220000);
+    assert(offline(1820000) == R::REBOOT);
+    assert(offline(2420000) != R::REBOOT);
+    r.transition(0);
+    assert(r.tick(0, true, true, false, true) == R::NONE);
+    assert(r.tick(119999, true, true, false, true) == R::NONE);
+    assert(r.tick(120000, true, true, false, true) == R::ABORT);
+    assert(r.tick(300000, true, true, false, true) == R::RESET_CLIENT);
+    r.transition(300001);
+    assert(r.tick(1000000, true, true, true, false) == R::NONE && r.armed);
+    assert(r.tick(2000000, false, false, false, false) == R::NONE && !r.armed);
+    r.transition(UINT32_MAX-100);
+    assert(offline(59898) == R::NONE);
+    assert(offline(59899) == R::SCAN);
+
     ChargerClockRead clock;
     const std::string epoch("\x00\x00\x00\x68", 4);
     constexpr int64_t now = 0x68000000;
@@ -34,6 +67,23 @@ int main() {
     assert(clock.agrees(now));
     clock.reset();
     assert(!clock.complete() && !clock.popped && clock.epoch == 0);
+
+    struct TestClock {
+        int timestamp;
+        bool is_valid() const { return timestamp > 0; }
+        static TestClock from_epoch_local(int t) { return {t}; }
+        std::string strftime(const char *) { return std::to_string(timestamp); }
+    };
+    Entity<std::string> stamp;
+    ChargerMonitor frames;
+    frames.report_last_frame(&stamp, 4000, TestClock{100});
+    assert(!stamp.has_state());
+    frames.basic.received(500);
+    frames.car.received(2000);
+    frames.report_last_frame(&stamp, 4000, TestClock{0});
+    assert(!stamp.has_state());
+    frames.report_last_frame(&stamp, 4000, TestClock{100});
+    assert(stamp.state == "98");
 
     ChargerMonitor m;
     m.connected(0);

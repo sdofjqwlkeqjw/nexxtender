@@ -1,5 +1,12 @@
 # Changelog
 
+## v6.0.2 (unreleased)
+
+- Resume continuous scanning after an unexpected disconnect. Check the scanner every minute and cycle the BLE client and running scan every three minutes offline. Turning the BLE switch off suspends recovery.
+- Disconnect after two minutes of continuously blocked transactions. After ten minutes offline, allow one ESP restart only if fresh grid telemetry was seen at least ten minutes into a connection since boot. Recovery sends no start or stop commands.
+- Clear stale charging values on disconnect. Log the GATT close reason and expose disconnects and recovery attempts since boot, plus the last valid frame in local time (refreshed each minute and at disconnect).
+- Interpret 0 through 1439 as a full day. For other ranges, assume UTC minutes and apply the current ESPHome timezone offset, wrapping at midnight. This affects display only.
+
 ## [v6.0.1](https://github.com/geertmeersman/nexxtender/tree/v6.0.1) (2026-11-06)
 
 [Full Changelog](https://github.com/geertmeersman/nexxtender/compare/v6.0.0...v6.0.1)

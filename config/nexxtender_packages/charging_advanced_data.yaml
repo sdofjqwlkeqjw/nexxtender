@@ -70,6 +70,7 @@ sensor:
     accuracy_decimals: 0
     lambda: |-
       if (!charger_monitor().advanced.fresh(millis(), 45000U)) return {};
+      if (!std::isfinite(id(${charging_advanced_id_prefix}_grid_power).state)) return {};
       if (id(${charging_advanced_id_prefix}_grid_power).state > 0) {
         return id(${charging_advanced_id_prefix}_grid_power).state;
       } else {
@@ -84,6 +85,7 @@ sensor:
     accuracy_decimals: 0
     lambda: |-
       if (!charger_monitor().advanced.fresh(millis(), 45000U)) return {};
+      if (!std::isfinite(id(${charging_advanced_id_prefix}_grid_power).state)) return {};
       if (id(${charging_advanced_id_prefix}_grid_power).state < 0) {
         return -id(${charging_advanced_id_prefix}_grid_power).state;  // positive value
       } else {
@@ -128,6 +130,8 @@ text_sensor:
     update_interval: ${charging_advanced_update_interval}
     lambda: |-
       if (!charger_monitor().advanced.fresh(millis(), 45000U) || !charger_monitor().car.fresh(millis(), 45000U) || !charger_monitor().basic.seen) return {};
+      if (!std::isfinite(id(${charging_car_id_prefix}_current)->state) ||
+          !std::isfinite(id(${charging_basic_id_prefix}_phase_count)->state)) return {};
       int power = id(${charging_car_id_prefix}_current)->state;
       if (power == 0) { return std::string("Not charging"); }
 
