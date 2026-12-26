@@ -18,8 +18,6 @@ text_sensor:
     ble_client_id: ${device_name}_ble_client_id
     service_uuid: ${ble_uuid_device_information_service}
     characteristic_uuid: ${ble_uuid_device_information_model_number}
-    filters:
-      - lambda: return x.substr(0, x.find('\0'));
     notify: false
     update_interval: ${device_information_update_interval}
   - platform: ble_client
@@ -31,8 +29,6 @@ text_sensor:
     ble_client_id: ${device_name}_ble_client_id
     service_uuid: ${ble_uuid_device_information_service}
     characteristic_uuid: ${ble_uuid_device_information_serial_number}
-    filters:
-      - lambda: return x.substr(0, x.find('\0'));
     notify: false
     update_interval: ${device_information_update_interval}
   - platform: ble_client
@@ -43,8 +39,6 @@ text_sensor:
     ble_client_id: ${device_name}_ble_client_id
     service_uuid: ${ble_uuid_device_information_service}
     characteristic_uuid: ${ble_uuid_device_information_firmware_revision}
-    filters:
-      - lambda: return x.substr(0, x.find('\0'));
     notify: false
     update_interval: ${device_information_update_interval}
   - platform: ble_client
@@ -56,7 +50,5 @@ text_sensor:
     ble_client_id: ${device_name}_ble_client_id
     service_uuid: ${ble_uuid_device_information_service}
     characteristic_uuid: ${ble_uuid_device_information_hardware_revision}
-    filters:
-      - lambda: return x.substr(0, x.find('\0'));
     notify: false
     update_interval: ${device_information_update_interval}
