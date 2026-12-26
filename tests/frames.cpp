@@ -91,7 +91,7 @@ int main() {
     assert(!stream.expire(49999, false));
     assert(stream.expire(50000, false));
     assert(!stream.expire(50001, false) && !stream.expire(50001, true));
-    assert(stream.fresh(50001, 60000));  // reconnect has a separate threshold
+    assert(!stream.fresh(50001, 60000));  // expiry is latched until the next packet
     stream.received(50002);
     assert(stream.expire(50003, true));
     stream.reset();
@@ -113,16 +113,36 @@ int main() {
 
     ChargerMonitor m;
     m.connected(0);
-    assert(!m.recover(59999, true));
-    m.basic.received(59999);
-    assert(!m.recover(60000, false));
-    assert(m.recover(60000, true));
-    m.connected(61000);
-    assert(!m.basic.seen && !m.recover(359999, false));
-    assert(m.recover(360000, false));
+    using M = ChargerMonitor;
+    assert(m.repair(44999, true) == M::HEALTHY);
+    assert(m.repair(45000, true) == M::BASIC);
+    m.basic.received(46000);
+    assert(m.repair(50000, true) == M::GRID);
+    assert(m.repair(64999, true) == M::HEALTHY);
+    assert(m.repair(65000, true) == M::RECONNECT);
+    m.grid.notify_descriptor = 42;
+    m.connected(66000);
+    assert(m.grid.notify_descriptor == 0);
+    assert(!m.basic.seen && m.probing == M::HEALTHY);
+    assert(m.repair(111000, false) == M::BASIC);
+    assert(m.repair(364999, false) == M::HEALTHY);
+    assert(m.repair(365000, false) == M::RECONNECT);
     m.connected(370000);
+    m.basic.received(659999);
+    m.advanced.received(659999);
     m.grid.received(659999);
-    assert(!m.recover(660000, true));
+    assert(m.repair(660000, false) == M::HEALTHY);
+    assert(m.repair(660000, true) == M::CAR);
+    m.car.received(660001);
+    assert(m.repair(680000, true) == M::HEALTHY);
+    ChargerFeed stale;
+    assert(stale.age_seconds(1000) == -1);
+    stale.received(1000);
+    assert(stale.expire(46000, false));
+    assert(!stale.expire(86401000U, false));
+    assert(!stale.fresh(1001, 45000U) && stale.age_seconds(1001) == 86400);
+    stale.received(1002);
+    assert(stale.fresh(1003, 45000U) && stale.age_seconds(1003) == 0);
     m.grid.received(UINT32_MAX - 100);
     assert(m.grid.fresh(200, 302));
     assert(!m.grid.fresh(200, 301));

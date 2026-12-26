@@ -16,16 +16,35 @@ esphome:
     then:
       - lambda: |-
           // The YAML disconnect trigger has no reason argument.
-          struct CloseLog final : esphome::ble_client::BLEClientNode {
+          struct ChargerEvents final : esphome::ble_client::BLEClientNode {
             void gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t,
                                      esp_ble_gattc_cb_param_t *param) override {
               if (event == ESP_GATTC_SEARCH_CMPL_EVT)
                 node_state = esphome::esp32_ble_tracker::ClientState::ESTABLISHED;
-              if (event == ESP_GATTC_CLOSE_EVT)
-                ESP_LOGW("charger", "BLE close reason=0x%02x", unsigned(param->close.reason));
+              // Capture handles only during registration, before ESPHome frees services.
+              if (event == ESP_GATTC_REG_FOR_NOTIFY_EVT && param->reg_for_notify.status == ESP_GATT_OK) {
+                const uint16_t h = param->reg_for_notify.handle;
+                auto &m = charger_monitor();
+                ChargerFeed *feed = nullptr;
+                if (h == id(${device_name}_charging_basic_data).handle) feed = &m.basic;
+                else if (h == id(${device_name}_charging_grid_data).handle) feed = &m.grid;
+                else if (h == id(${device_name}_charging_car_data).handle) feed = &m.car;
+                if (!feed || !h) return;
+                auto *chr = parent()->get_characteristic(h);
+                if (!chr || !(chr->properties & ESP_GATT_CHAR_PROP_BIT_NOTIFY)) return;
+                auto *desc = chr->get_descriptor(ESP_GATT_UUID_CHAR_CLIENT_CONFIG);
+                if (desc && desc->handle > h) feed->notify_descriptor = desc->handle;
+              }
+              if (event == ESP_GATTC_CLOSE_EVT) {
+                const unsigned reason = unsigned(param->close.reason);
+                ESP_LOGW("charger", "BLE close reason=0x%02x", reason);
+                char value[12];
+                std::snprintf(value, sizeof(value), "0x%02x", reason);
+                id(last_ble_close_reason).publish_state(std::string(value));
+              }
             }
           };
-          static CloseLog observer{};
+          static ChargerEvents observer{};
           id(${device_name}_ble_client_id)->register_ble_node(&observer);
 
 esp32_ble_tracker:
@@ -139,6 +158,50 @@ sensor:
     accuracy_decimals: 0
     id: ble_attempts
     update_interval: never
+  - platform: template
+    name: "${prefix_sensor}BLE Basic Age"
+    entity_category: diagnostic
+    device_class: duration
+    unit_of_measurement: s
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: |-
+      const int age = charger_monitor().basic.age_seconds(millis());
+      if (age < 0) return NAN;
+      return age;
+  - platform: template
+    name: "${prefix_sensor}BLE Grid Age"
+    entity_category: diagnostic
+    device_class: duration
+    unit_of_measurement: s
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: |-
+      const int age = charger_monitor().grid.age_seconds(millis());
+      if (age < 0) return NAN;
+      return age;
+  - platform: template
+    name: "${prefix_sensor}BLE Car Age"
+    entity_category: diagnostic
+    device_class: duration
+    unit_of_measurement: s
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: |-
+      const int age = charger_monitor().car.age_seconds(millis());
+      if (age < 0) return NAN;
+      return age;
+  - platform: template
+    name: "${prefix_sensor}BLE Advanced Age"
+    entity_category: diagnostic
+    device_class: duration
+    unit_of_measurement: s
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: |-
+      const int age = charger_monitor().advanced.age_seconds(millis());
+      if (age < 0) return NAN;
+      return age;
   - platform: ble_client
     id: charger_ble_rssi
     type: rssi
@@ -147,6 +210,11 @@ sensor:
     update_interval: never
 
 text_sensor:
+  - platform: template
+    id: last_ble_close_reason
+    name: "${prefix_text_sensor}Last BLE Close Reason"
+    entity_category: diagnostic
+    update_interval: never
   - platform: template
     name: "${prefix_text_sensor}Last BLE Frame"
     id: last_ble_frame
@@ -246,16 +314,49 @@ interval:
             default: break;
           }
           if (!enabled || !online || pending || r.aborting) return;
-          if (m.recover(now, m.basic.seen && id(g_${charging_basic_id_prefix}_status_id) == 2)) {
-            ESP_LOGW("charger", "BLE telemetry stale, reconnecting");
-            // Leave enabled. on_disconnect restarts scanning for auto-connect.
-            r.transition(now);
-            r.aborting = true;
-            client->disconnect();
-            return;
-          }
-          // Do not compete with configuration or clock transactions.
           if (!client->connected()) return;
+          const bool charging = m.basic.fresh(now, 45000U) &&
+                                id(g_${charging_basic_id_prefix}_status_id) == 2;
+          const auto action = m.repair(now, charging);
+          if (action != ChargerMonitor::HEALTHY) ++r.attempts;
+          // Refresh only the affected subscription. No charge commands are sent.
+          auto subscribe = [client](const ChargerFeed &feed) {
+            if (!feed.notify_descriptor) {
+              ESP_LOGW("charger", "No current notification descriptor, waiting for reconnect");
+              return;
+            }
+            uint8_t enable[2] = {1, 0};
+            const auto result = esp_ble_gattc_write_char_descr(
+                client->get_gattc_if(), client->get_conn_id(), feed.notify_descriptor,
+                sizeof(enable), enable, ESP_GATT_WRITE_TYPE_RSP, ESP_GATT_AUTH_REQ_NONE);
+            if (result != ESP_OK) ESP_LOGW("charger", "Subscription refresh failed: %d", int(result));
+          };
+          switch (action) {
+            case ChargerMonitor::BASIC:
+              ESP_LOGW("charger", "Refreshing basic notifications");
+              subscribe(m.basic);
+              return;
+            case ChargerMonitor::GRID:
+              ESP_LOGW("charger", "Refreshing grid notifications");
+              subscribe(m.grid);
+              return;
+            case ChargerMonitor::CAR:
+              ESP_LOGW("charger", "Refreshing car notifications during charging");
+              subscribe(m.car);
+              return;
+            case ChargerMonitor::ADVANCED:
+              ESP_LOGW("charger", "Power data missing, retrying read");
+              m.last_power_poll = now;
+              id(${device_name}_charging_advanced_data).update();
+              return;
+            case ChargerMonitor::RECONNECT:
+              ESP_LOGW("charger", "BLE stream still missing after probe, reconnecting");
+              r.transition(now);
+              r.aborting = true;
+              client->disconnect();
+              return;
+            default: break;
+          }
           if (m.due(now, m.last_power_poll, 15000U))
             id(${device_name}_charging_advanced_data).update();
           else if (m.due(now, m.last_rssi_poll, 300000U))

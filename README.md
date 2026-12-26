@@ -109,7 +109,7 @@ This repository contains an ESPHome BLE client for interfacing with the Powerdal
 | Connection type                        | sensor.nexxtender_connection_type                        | Sensors       | Connection type. Mono/Tri+N: Single-phase or Three-phase with neutral, Tri: Three-phase without neutral                                                  |
 | Discriminator                          | sensor.nexxtender_discriminator                          | Sensors       | Discriminator state (plugged, charging, fault, unplugged)                                                                                                |
 | Energy                                 | sensor.nexxtender_energy                                 | Sensors       | Consumed energy during a charging session                                                                                                                |
-| Grid Consumed                          | sensor.nexxtender_grid_consumed                          | Sensors       | Grid consumption, sum of grid L1+L2+L3, expressed in W                                                                                                   |
+| Grid Consumed                          | sensor.nexxtender_grid_consumed                          | Sensors       | Legacy raw field. See [Grid Consumed](#grid-consumed) before use. |
 | Grid L1                                | sensor.nexxtender_grid_l1                                | Sensors       | Grid phase L1 current in A                                                                                                                               |
 | Grid L2                                | sensor.nexxtender_grid_l2                                | Sensors       | Grid phase L2 current in A                                                                                                                               |
 | Grid L3                                | sensor.nexxtender_grid_l3                                | Sensors       | Grid phase L3 current in A                                                                                                                               |
@@ -887,13 +887,39 @@ substitutions:
 
 Make sure to fetch the values from your secrets.
 
-### MQTT update frequency
+### Telemetry and recovery
 
-The first BLE reading and changes to Discriminator, Status and Charging Phase Count update the entities immediately. Repeated notifications with the same values do not trigger extra publications. The template sensors still refresh every 60 seconds by default. This also applies when using the native API. Session summaries and charger events keep their own triggers.
+Basic, grid and car notifications drive live status and current readings. Advanced power data is polled every 15 seconds when the connection is idle. RSSI is sampled about every five minutes. Static device information is read at discovery, with one retry for missing fields. The native API and MQTT share these updates.
+
+The watchdog checks each feed every five seconds. At 45 seconds without valid data it clears the affected measurements. It refreshes the affected notification subscription using its connection-specific client configuration descriptor, or retries the advanced read. If the descriptor is unavailable it skips the write. After another 15 seconds without recovery it requests a reconnect. Stream-triggered reconnects have a five-minute cooldown. Recovery waits for configuration and clock transactions and respects the BLE switch. No start, stop or charger configuration command is sent by this recovery path.
+
+A plugged car may finish charging while the session remains open. The discriminator describes the session. Use the pilot status and car power to determine whether power is flowing. Car data may go quiet while idle, so its absence only requests recovery when the pilot reports charging.
+
+The **BLE Basic Age**, **BLE Grid Age**, **BLE Car Age** and **BLE Advanced Age** diagnostics report seconds since the last valid packet every 30 seconds. They show unknown before the first packet of a connection and saturate at 86,400 seconds. **Last BLE Close Reason** reports the controller code in hexadecimal. The disconnect and recovery counters cover the current boot.
+
+### Grid Consumed
+
+The legacy Grid Consumed entity exposes bytes 10–11 of the grid packet with the historical W label. Its value appears to accumulate during export and reset each quarter hour. The [Gaai protocol notes](https://github.com/FrankHJCuypers/gaai/wiki/Nexxtender-Charger-Information) suggest centiwatt-hours, but the scale and overflow behavior are uncertain. This release preserves the existing field and unit for compatibility. Avoid using it as an instantaneous power measurement. Use Car Power for vehicle charging power, Grid Power for signed grid power and the advanced energy sensors for energy totals.
+
+### Pre-deployment tests
+
+From a trusted checkout, install Python 3.12, PyYAML, pytest and a C++17 compiler (g++, clang++ or the Python ziglang 0.14.1 package). Run the following command at the repository root.
+
+~~~sh
+python tests/preflight.py
+~~~
+
+This runs the Python checks, native C++ assertions and a replay compiled from the production YAML callbacks. It simulates normal operation, a full plugged-in car, truncated frames, missing feeds, retry dispatch, reconnects and timer wrap. Host doubles replace ESPHome entities and the BLE controller. The tests do not model radio reliability, actual memory fragmentation or controller timing.
+
+On pull requests, **Nexxtender preflight** first runs those tests. A four-profile matrix then builds the target branch and proposed merge with the same ESPHome version and dummy credentials. It reports RAM and flash deltas and fails on removed or renamed named entities or changed units. To compare a profile locally, install the ESPHome version pinned in the workflow and supply a separate baseline checkout.
+
+~~~sh
+python tests/ci_firmware.py nexxtender.mqtt --base ../baseline
+~~~
+
+For validation and code generation without linking use `--generate-only`. After deployment, check feed ages, close reasons, reconnect counts, uptime, loop time and free heap after 1, 6, 24 and 48 hours. Include a charging session and a plugged idle period.
 
 The MQTT package uses asynchronous sends and disables MQTT log forwarding. Discovery stays enabled by default. A reconnect can still trigger discovery and state announcements. Compare the number of messages per topic during steady operation and after reconnecting when investigating queue drops.
-
-Device information, BLE signal strength and firmware version refresh every five minutes. The optional diagnostics package also defaults to five minutes. The charging measurement intervals are unchanged.
 
 ### MQTT Topics Published
 

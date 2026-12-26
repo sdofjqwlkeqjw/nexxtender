@@ -1,0 +1,174 @@
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <cstdint>
+#define ESP_LOGW(...) ((void)0)
+#define ESP_LOGD(...) ((void)0)
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGE(...) ((void)0)
+std::string format_hex_pretty(uint8_t *, size_t) { return {}; }
+#include "nexxtender.h"
+#define id(x) x
+uint32_t t = 0;
+uint32_t millis(){ return t; }
+template<class T> struct Entity {
+    T state{};
+    int count=0;
+    bool has_state() const { return count>0; }
+    void publish_state(T x){ state=x; ++count; }
+    template<class... Args> void execute(Args...){ ++count; }
+};
+struct Clock { int timestamp=1700000000; Clock now(){return *this;} } esptime;
+struct Client {
+    int disconnects=0;
+    int get_gattc_if() { return 7; }
+    int get_conn_id() { return 9; }
+    void disconnect(){ ++disconnects; }
+} mock_client;
+struct Reader { int reads=0; void update(){ ++reads; } } power_reader;
+constexpr int ESP_OK=0, ESP_GATT_WRITE_TYPE_RSP=2, ESP_GATT_AUTH_REQ_NONE=0;
+int writes=0, descriptor=0;
+int esp_ble_gattc_write_char_descr(int iface, int conn, int handle, size_t n,
+                                  uint8_t *value, int type, int auth) {
+    assert(iface==7 && conn==9 && n==2 && value[0]==1 && value[1]==0);
+    assert(type==ESP_GATT_WRITE_TYPE_RSP && auth==ESP_GATT_AUTH_REQ_NONE);
+    ++writes;
+    descriptor=handle;
+    return ESP_OK;
+}
+int main() {
+// INSERT_CALLBACKS
+    auto &m=charger_monitor();
+    m.connected(t);
+    for(int n=0;n<16;n++) {
+        std::string short_frame(n,0);
+        car(short_frame);
+        if(n<14){grid(short_frame);basic(short_frame);advanced(short_frame);}
+    }
+    assert(!m.basic.seen && !m.grid.seen && !m.car.seen && !m.advanced.seen);
+    std::string b(14,0), g(14,0), c(16,0), a(14,0);
+    b[2]=2; b[3]='B'; basic(b);
+    assert(basic_status.state=="Plugged");
+    printf("OBSERVE: pilot B + discriminator 2 -> %s / %s\n",
+           basic_status.state.c_str(),basic_discriminator.state.c_str());
+    b[3]='C'; b[13]=3; basic(b);
+    assert(basic_status.state=="Charging" && basic_phase_count.state==3);
+    b[3]='E'; basic(b); assert(basic_status.state=="Fault");
+    b[3]='A'; b[2]=3; basic(b); assert(config_change().unplugged);
+    b[3]='C'; b[2]=2; basic(b); assert(!config_change().unplugged);
+    g[4]=100; g[6]=50; g[8]=25; g[10]=g[11]=char(255);
+    c[4]=100; c[6]=50; c[8]=25;
+    a[4]=10; a[6]=a[7]=a[8]=a[9]=char(255); a[10]=32; a[11]=3;
+    grid(g); grid(g); car(c); advanced(a); advanced(a);
+    assert(car_current.state==175 && grid_consumed.state==-1);
+    assert(advanced_grid_power.state==-1 && advanced_car_power.state==800);
+    assert(advanced_grid_power.count==2 && advanced_i_available.count==1);
+    assert(script_read_config.count==1);
+    puts("PASS: packet lengths, pilot states, signed fields, repeated samples");
+    BleRecovery r;
+    for(int i=1;i<=34560;i++) {
+        t+=5000; basic(b); grid(g); car(c);
+        if(i%3==0) advanced(a);
+        expire(false);
+        assert(m.repair(t,true)==ChargerMonitor::HEALTHY && std::isfinite(car_current.state));
+        assert(r.tick(t,true,true,true,false)==BleRecovery::NONE);
+    }
+    assert(r.armed && script_read_config.count==1);
+    puts("PASS: 48 simulated hours, 34560 ticks, no spurious recovery");
+    // A full car can remain plugged in with discriminator 2 indefinitely.
+    b[3]='B';
+    for(int i=1;i<=720;i++){
+        t+=5000; basic(b); grid(g);
+        if(i%3==0) advanced(a);
+        expire(false);
+        assert(basic_status.state=="Plugged" && basic_discriminator.state=="Charging");
+        assert(m.repair(t, g_basic_status_id==2)==ChargerMonitor::HEALTHY);
+    }
+    puts("PASS: no reconnect with a plugged idle car and silent car stream");
+    b[3]='C';
+    using M = ChargerMonitor;
+    M::Repair expected[] = {M::BASIC, M::GRID, M::CAR, M::ADVANCED};
+    for(int lost=0;lost<4;lost++){
+        int probes=0, reconnects=0;
+        basic(b); grid(g); car(c); advanced(a);
+        for(int i=1;i<=120;i++){
+            t+=5000;
+            if(lost!=0) basic(b);
+            if(lost!=1) grid(g);
+            if(lost!=2) car(c);
+            if(lost!=3 && i%3==0) advanced(a);
+            expire(false);
+            if(i==9) {
+                assert((lost==0)==(basic_status.state=="unknown"));
+                assert((lost==1)==std::isnan(grid_l1.state));
+                assert((lost==2)==std::isnan(car_current.state));
+                assert((lost==3)==std::isnan(advanced_grid_power.state));
+            }
+            auto action = m.repair(t, m.basic.fresh(t,45000) && g_basic_status_id==2);
+            if(action==M::RECONNECT){
+                if(!reconnects) assert(i==12);
+                ++reconnects;
+                m.connected(t);
+            } else if(action!=M::HEALTHY){
+                if(!probes) assert(i==9);
+                assert(action==expected[lost]);
+                ++probes;
+            }
+        }
+        const char *names[]={"basic","grid","car","advanced"};
+        assert(probes>=1 && reconnects>=1 && reconnects<=2);
+        printf("PASS: %s absent during charging, probe then bounded reconnect\n", names[lost]);
+        basic(b);grid(g);car(c);advanced(a);
+        assert(basic_status.state=="Charging" && std::isfinite(grid_l1.state)
+               && std::isfinite(car_current.state) && std::isfinite(advanced_grid_power.state));
+    }
+    puts("PASS: affected feed expires after 45s and recovers on fresh packet");
+    expire(true);
+    assert(std::isnan(grid_l1.state) && std::isnan(car_current.state));
+    m.connected(t);
+    r.transition(t);
+    int restarts=0;
+    for(int i=1;i<=720;i++) {
+        t+=5000;
+        auto action=r.tick(t,true,false,false,false);
+        if(i==12) assert(action==BleRecovery::SCAN);
+        if(i==36) assert(action==BleRecovery::RESET_CLIENT);
+        if(action==BleRecovery::REBOOT){restarts++;assert(i==120);r=BleRecovery{};r.transition(t);}
+    }
+    assert(restarts==1);
+    puts("PASS: 1h simulated outage after healthy link, one restart");
+    ChargerFeed old;
+    old.received(1000); old.expire(46000,false);
+    // 2^32 + 1001 ms, expressed as uint32_t, after prolonged silence.
+    assert(!old.fresh(1001,45000));
+    puts("PASS: stale data stays stale after a full millis wrap");
+    // A valid notification before the deadline cancels escalation.
+    m = ChargerMonitor{};
+    m.connected(t);
+    m.basic.notify_descriptor=101; m.grid.notify_descriptor=102; m.car.notify_descriptor=103;
+    for(int lost=0;lost<4;lost++){
+        basic(b);grid(g);car(c);advanced(a);
+        t+=45000;
+        if(lost!=0) basic(b);
+        if(lost!=1) grid(g);
+        if(lost!=2) car(c);
+        if(lost!=3) advanced(a);
+        expire(false);
+        dispatch(true);
+        if(lost<3) assert(writes==lost+1 && descriptor==101+lost);
+        else assert(power_reader.reads==1 && writes==3);
+        t+=5000;
+        basic(b);grid(g);car(c);advanced(a);
+        dispatch(true);
+        assert(mock_client.disconnects==0);
+    }
+    m.connected(t);
+    t+=45000; grid(g);car(c);advanced(a);
+    dispatch(true);
+    assert(writes==3);  // no cached descriptor from a previous connection
+    t+=15000; dispatch(true);
+    assert(mock_client.disconnects==1 && ble_recovery().aborting);
+    puts("PASS: descriptor selection, advanced retry, recovery and missing descriptor fallback");
+    return 0;
+}

@@ -13,14 +13,28 @@ inline void publish_if_changed(Entity *entity, const Value &value) {
 
 // All times are ESP uptime, independent of charger clock and SNTP.
 struct ChargerFeed {
-    uint32_t last = 0;
-    uint32_t count = 0;
-    bool seen = false, expired = false;
-    void reset() { seen = expired = false; count = 0; }
-    void received(uint32_t now) { last = now; expired = false; seen = true; ++count; }
-    bool fresh(uint32_t now, uint32_t limit) const { return seen && now - last < limit; }
-    // Preserve last and seen for reporting and the longer reconnect timeout.
+    // Cache only the CCCD handle, never pointers into the released GATT cache.
+    uint16_t notify_descriptor = 0;
+    uint32_t last = 0, count = 0;
+    bool seen = false, expired = false, day_old = false;
+    void reset() { *this = ChargerFeed{}; }
+    void received(uint32_t now) {
+        last = now;
+        expired = day_old = false;
+        seen = true;
+        ++count;
+    }
+    // A stale feed must stay stale across millis() wrap, even after 49.7 days.
+    bool fresh(uint32_t now, uint32_t limit) const {
+        return seen && !expired && now - last < limit;
+    }
+    int age_seconds(uint32_t now) const {
+        if (!seen) return -1;
+        if (day_old || now - last >= 86400000U) return 86400;
+        return int((now - last) / 1000U);
+    }
     bool expire(uint32_t now, bool force) {
+        if (seen && now - last >= 86400000U) day_old = true;
         if (!seen || expired || (!force && now - last < 45000U)) return false;
         expired = true;
         return true;
@@ -76,6 +90,9 @@ inline BleRecovery &ble_recovery() { static BleRecovery recovery; return recover
 struct ChargerMonitor {
     ChargerFeed basic, grid, car, advanced;
     uint32_t since = 0, recovery = 0;
+    enum Repair { HEALTHY, BASIC, GRID, CAR, ADVANCED, RECONNECT };
+    Repair probing = HEALTHY;
+    uint32_t probe_start = 0;
     bool cooling = false;
     uint8_t info_index = 0;
     uint32_t last_power_poll = 0, last_rssi_poll = 0;
@@ -85,6 +102,7 @@ struct ChargerMonitor {
         return true;
     }
     void connected(uint32_t now) {
+        probing = HEALTHY;
         info_index = 0;
         since = last_power_poll = now;  // discovery already requests power
         last_rssi_poll = now - 300000U;
@@ -96,21 +114,41 @@ struct ChargerMonitor {
         if (!clock.is_valid()) return;
         uint32_t age = UINT32_MAX;
         for (auto *feed : {&basic, &grid, &car, &advanced})
-            if (feed->seen && now - feed->last < age) age = now - feed->last;
+            if (feed->seen && !feed->day_old && now - feed->last < age) age = now - feed->last;
         if (age == UINT32_MAX) return;
         auto local = Clock::from_epoch_local(clock.timestamp - age / 1000);
         publish_if_changed(sensor, local.strftime("%Y-%m-%d %H:%M:%S"));
     }
-    bool recover(uint32_t now, bool charging) {
-        if (cooling && now - recovery < 300000U) return false;
-        cooling = false;
-        if (now - since < 60000U) return false;
-        // An idle car may be silent. Require both notification streams to
-        // stall at idle, or loss of the grid feed during active charging.
-        if (grid.fresh(now, 60000U) || (!charging && basic.fresh(now, 60000U))) return false;
-        recovery = now;
-        cooling = true;
-        return true;
+    // Refresh one notification subscription or retry the advanced read.
+    // Only a valid feed packet can clear its stale state.
+    Repair repair(uint32_t now, bool charging) {
+        if (cooling && now - recovery >= 300000U) cooling = false;
+        if (now - since < 45000U) return HEALTHY;
+        auto missing = [&](Repair stream) {
+            switch (stream) {
+                case BASIC: return !basic.fresh(now, 45000U);
+                case GRID: return !grid.fresh(now, 45000U);
+                case CAR: return charging && !car.fresh(now, 45000U);
+                case ADVANCED: return !advanced.fresh(now, 45000U);
+                default: return false;
+            }
+        };
+        if (probing != HEALTHY && missing(probing)) {
+            if (now - probe_start < 15000U || cooling) return HEALTHY;
+            recovery = now;
+            cooling = true;
+            probing = HEALTHY;
+            return RECONNECT;
+        }
+        probing = HEALTHY;
+        for (auto stream : {BASIC, GRID, ADVANCED, CAR}) {
+            if (missing(stream)) {
+                probing = stream;
+                probe_start = now;
+                return stream;
+            }
+        }
+        return HEALTHY;
     }
 };
 inline ChargerMonitor &charger_monitor() {

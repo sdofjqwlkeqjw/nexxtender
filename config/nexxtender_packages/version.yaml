@@ -6,4 +6,4 @@ text_sensor:
     entity_category: diagnostic
     update_interval: 5min
     lambda: |-
-      return {"v6.0.3"};
+      return {"v6.0.4"};
