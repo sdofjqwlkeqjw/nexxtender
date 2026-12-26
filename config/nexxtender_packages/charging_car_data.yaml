@@ -7,15 +7,6 @@ substitutions:
 globals:
   - id: g_${charging_car_id_prefix}_timestamp
     type: int
-  - id: g_${charging_car_id_prefix}_l1
-    type: int
-    initial_value: "0"
-  - id: g_${charging_car_id_prefix}_l2
-    type: int
-    initial_value: "0"
-  - id: g_${charging_car_id_prefix}_l3
-    type: int
-    initial_value: "0"
   - id: g_${charging_car_id_prefix}_p1
     type: int
     initial_value: "0"
@@ -45,14 +36,11 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: 5s
+    update_interval: never
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
       - delta: 0.05
-    lambda: |-
-      if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
-      return id(g_${charging_car_id_prefix}_l1)+id(g_${charging_car_id_prefix}_l2)+id(g_${charging_car_id_prefix}_l3);
   - platform: template
     name: "${prefix_sensor}${charging_car_prefix} L1"
     id: ${charging_car_id_prefix}_l1
@@ -60,14 +48,11 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: 5s
+    update_interval: never
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
       - delta: 0.05
-    lambda: |-
-      if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
-      return id(g_${charging_car_id_prefix}_l1);
   - platform: template
     name: "${prefix_sensor}${charging_car_prefix} L2"
     id: ${charging_car_id_prefix}_l2
@@ -75,14 +60,11 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: 5s
+    update_interval: never
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
       - delta: 0.05
-    lambda: |-
-      if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
-      return id(g_${charging_car_id_prefix}_l2);
   - platform: template
     name: "${prefix_sensor}${charging_car_prefix} L3"
     id: ${charging_car_id_prefix}_l3
@@ -90,14 +72,11 @@ sensor:
     device_class: current
     unit_of_measurement: A
     state_class: measurement
-    update_interval: 5s
+    update_interval: never
     accuracy_decimals: 1
     filters:
       - lambda: return x / 10;
       - delta: 0.05
-    lambda: |-
-      if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
-      return id(g_${charging_car_id_prefix}_l3);
   - platform: template
     name: "${prefix_sensor}${charging_car_prefix} P1"
     id: ${charging_car_id_prefix}_p1
@@ -158,13 +137,12 @@ text_sensor:
           logd_x("${device_name}_charging_car_data", x);
 
           id(g_${charging_car_id_prefix}_timestamp) = getInt(x, 0);
-          id(g_${charging_car_id_prefix}_l1) = getShort(x, 4);
-          id(g_${charging_car_id_prefix}_l2) = getShort(x, 6);
-          id(g_${charging_car_id_prefix}_l3) = getShort(x, 8);
+          // Feed the existing scale and delta filters once per valid notification.
+          const int l1 = getShort(x, 4), l2 = getShort(x, 6), l3 = getShort(x, 8);
+          id(${charging_car_id_prefix}_l1).publish_state(l1);
+          id(${charging_car_id_prefix}_l2).publish_state(l2);
+          id(${charging_car_id_prefix}_l3).publish_state(l3);
+          id(${charging_car_id_prefix}_current).publish_state(l1 + l2 + l3);
           id(g_${charging_car_id_prefix}_p1) = getShort(x, 10);
           id(g_${charging_car_id_prefix}_p2) = getShort(x, 12);
           id(g_${charging_car_id_prefix}_p3) = getShort(x, 14);
-          //id(g_${charging_car_id_prefix}_consumed) = getShort(x, 10);
-
-          // Interval is a counter that goes from 0->900 (15 minutes)
-          //id(g_${charging_car_id_prefix}_interval) = getShort(x, 12);

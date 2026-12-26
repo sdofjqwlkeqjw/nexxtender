@@ -5,7 +5,8 @@ substitutions:
   ble_uuid_device_information_firmware_revision: 2a26
   ble_uuid_device_information_hardware_revision: 2a27
   device_information_id_prefix: device_information
-  device_information_update_interval: 5min
+  # ESPHome reads non-notifying characteristics at service discovery.
+  device_information_update_interval: never
 
 text_sensor:
   - platform: ble_client

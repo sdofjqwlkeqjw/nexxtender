@@ -13,12 +13,6 @@ globals:
     type: uint16_t
   - id: g_${charging_basic_id_prefix}_energy
     type: uint32_t
-  - id: g_${charging_basic_id_prefix}_phase_count
-    type: int
-  - id: g_${charging_basic_id_prefix}_discriminator
-    type: std::string
-  - id: g_${charging_basic_id_prefix}_status
-    type: std::string
   - id: g_${charging_basic_id_prefix}_status_id
     type: int
   - id: g_http_post_enabled
@@ -246,18 +240,9 @@ script:
           condition:
             lambda: "return !id(is_retrying_queue) && id(g_http_queue_size) > 0;"
           then:
-            - lambda: "id(is_retrying_queue) = true;"
             - lambda: |-
-                int head = id(g_http_queue_head);
-                std::string payload;
-                switch (head) {
-                  case 0: payload = id(g_http_queue_0); break;
-                  case 1: payload = id(g_http_queue_1); break;
-                  case 2: payload = id(g_http_queue_2); break;
-                  case 3: payload = id(g_http_queue_3); break;
-                  case 4: payload = id(g_http_queue_4); break;
-                }
-                ESP_LOGI("http_retry", "Sending or retrying HTTP POST with payload: %s", payload.c_str());
+                id(is_retrying_queue) = true;
+                id(http_success) = false;
             - http_request.post:
                 url: !lambda 'return (id(g_http_base_url) + "/charger/session/minimal");'
                 request_headers:
@@ -303,7 +288,11 @@ script:
 interval:
   - interval: 30s
     then:
-      - script.execute: retry_http_queue
+      - if:
+          condition:
+            lambda: return id(g_http_post_enabled) && id(g_http_queue_size) > 0;
+          then:
+            - script.execute: retry_http_queue
 
 text_sensor:
   - platform: template
@@ -357,7 +346,6 @@ text_sensor:
               default:
                   value_string = "Unknown";
           }
-          id(g_${charging_basic_id_prefix}_discriminator) = value_string;
           publish_if_changed(id(${charging_basic_id_prefix}_discriminator), value_string);
 
           switch (pilot) {
@@ -383,10 +371,10 @@ text_sensor:
                   break;
           }
           id(g_${charging_basic_id_prefix}_status_id) = value;
-          id(g_${charging_basic_id_prefix}_status) = value_string.c_str();
           publish_if_changed(id(${charging_basic_id_prefix}_status), value_string);
 
-          if (value == 4 && last_status_id != 4 && last_status_id != 0 && id(g_${charging_basic_id_prefix}_energy) > 0) {
+          const bool report = id(g_http_post_enabled) || id(g_mqtt_publish_enabled);
+          if (report && value == 4 && last_status_id != 4 && last_status_id != 0 && id(g_${charging_basic_id_prefix}_energy) > 0) {
             ESP_LOGI("http_event", "Unplugged with energy > 0: %lu", (unsigned long) id(g_${charging_basic_id_prefix}_energy));
             id(send_charger_event).execute("UnpluggedSession");
             int end_time = id(esptime).now().timestamp;
@@ -404,24 +392,21 @@ text_sensor:
 
           id(g_${charging_basic_id_prefix}_energy) = getInt(x, 8);
 
-          value = getByte(x, 13);
-          id(g_${charging_basic_id_prefix}_phase_count) = value;
-          publish_if_changed(id(${charging_basic_id_prefix}_phase_count), value);
+          const int phases = getByte(x, 13);
+          publish_if_changed(id(${charging_basic_id_prefix}_phase_count), phases);
 
-          // Only log once every 60 seconds
-          if (now - last_log_time >= 60000) {
+          if (report && now - last_log_time >= 60000) {
             last_log_time = now;
             id(send_charging_status).execute(
               "${friendly_name}",
               id(g_${charging_basic_id_prefix}_seconds),
               static_cast<float>(id(g_${charging_basic_id_prefix}_energy)) / 1000.0f,
-              id(g_${charging_basic_id_prefix}_status).c_str(),
-              id(g_${charging_basic_id_prefix}_phase_count)
+              value_string,
+              phases
             );
           }
 
           if (id(g_${charging_basic_id_prefix}_status_id) != last_status_id) {
             last_status_id = id(g_${charging_basic_id_prefix}_status_id);
-            std::string event = id(g_${charging_basic_id_prefix}_status).c_str();
-            id(send_charger_event).execute(event);
+            if (report) id(send_charger_event).execute(value_string);
           }

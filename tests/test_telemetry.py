@@ -1,0 +1,56 @@
+"""Regression checks for ESPHome polling, filters and reconnect handling."""
+from pathlib import Path
+import unittest
+
+import yaml
+
+
+def package(name):
+    root = Path(__file__).resolve().parents[1] / "config/nexxtender_packages"
+    return yaml.load((root / (name + ".yaml")).read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+class Telemetry(unittest.TestCase):
+    def test_device_info_is_read_on_discovery(self):
+        info = package("device_information")
+        self.assertEqual(info["substitutions"]["device_information_update_interval"], "never")
+        for sensor in info["text_sensor"]:
+            self.assertEqual(sensor["notify"], "false")
+            self.assertEqual(sensor["update_interval"], "${device_information_update_interval}")
+
+    def test_live_sensors_are_fed_by_valid_notifications(self):
+        for feed, last, size in [("car", "current", 16), ("grid", "consumed", 14)]:
+            config = package("charging_" + feed + "_data")
+            packet = config["text_sensor"][0]
+            callback = packet["on_notify"]["then"]["lambda"]
+            self.assertEqual(packet["update_interval"], "never")
+            sensors = {sensor["id"].split("}_")[-1]: sensor for sensor in config["sensor"]}
+            for name in ["l1", "l2", "l3", last]:
+                with self.subTest(feed=feed, name=name):
+                    sensor = sensors[name]
+                    self.assertEqual(sensor["update_interval"], "never")
+                    self.assertNotIn("lambda", sensor)
+                    self.assertIn({"delta": "0.05"}, sensor["filters"])
+                    if name != "consumed":
+                        self.assertIn({"lambda": "return x / 10;"}, sensor["filters"])
+                    write = "id(" + sensor["id"] + ").publish_state("
+                    self.assertLess(callback.index(f"x.size() < {size}"), callback.index(write))
+
+    def test_reads_wait_for_idle_ble(self):
+        ble = package("ble")
+        tick = ble["interval"][0]["then"][0]["lambda"]
+        guard = tick.index("!enabled || !online || pending || r.aborting")
+        for read in ["_charging_advanced_data).update()", "charger_ble_rssi).update()"]:
+            self.assertLess(guard, tick.index(read))
+            self.assertLess(tick.index("!client->connected()"), tick.index(read))
+        advanced = package("charging_advanced_data")["text_sensor"][-1]
+        self.assertEqual(advanced["update_interval"], "never")
+        self.assertIn("_grid_power).publish_state(getSignedInt(x, 6))",
+                      advanced["on_value"]["then"]["lambda"])
+
+    def test_grid_type_checks_basic_age_before_commit(self):
+        config = package("generic_data")
+        transaction = next(s for s in config["script"] if s["id"] == "apply_config_change")
+        check = next(a["if"]["condition"]["lambda"] for a in transaction["then"]
+                     if "if" in a and "unplugged" in a["if"]["condition"].get("lambda", ""))
+        self.assertIn("basic.fresh(millis(), 45000U)", check)

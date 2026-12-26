@@ -73,7 +73,7 @@ sensor:
     icon: mdi:counter
     state_class: measurement
     accuracy_decimals: 0
-    update_interval: ${generic_data_update_interval}
+    update_interval: never
   - platform: template
     name: "${prefix_sensor}Maximum available capacity"
     id: ${generic_data_id_prefix}_i_max
@@ -82,7 +82,7 @@ sensor:
     unit_of_measurement: A
     state_class: measurement
     accuracy_decimals: 0
-    update_interval: ${generic_data_update_interval}
+    update_interval: never
   - platform: template
     name: "${prefix_sensor}Offloading minimum"
     id: ${generic_data_id_prefix}_i_min
@@ -91,7 +91,7 @@ sensor:
     unit_of_measurement: A
     state_class: measurement
     accuracy_decimals: 0
-    update_interval: ${generic_data_update_interval}
+    update_interval: never
   - platform: template
     name: "${prefix_sensor}Maximum car charging speed"
     id: ${generic_data_id_prefix}_i_evse_max
@@ -100,7 +100,7 @@ sensor:
     unit_of_measurement: A
     state_class: measurement
     accuracy_decimals: 0
-    update_interval: ${generic_data_update_interval}
+    update_interval: never
   - platform: template
     name: "${prefix_sensor}Minimum car charging speed"
     id: ${generic_data_id_prefix}_i_evse_min
@@ -109,7 +109,7 @@ sensor:
     unit_of_measurement: A
     state_class: measurement
     accuracy_decimals: 0
-    update_interval: ${generic_data_update_interval}
+    update_interval: never
   - platform: template
     name: "${prefix_sensor}Peak consumption limit"
     id: ${generic_data_id_prefix}_i_capacity
@@ -118,7 +118,7 @@ sensor:
     unit_of_measurement: A
     state_class: measurement
     accuracy_decimals: 0
-    update_interval: ${generic_data_update_interval}
+    update_interval: never
 
 text_sensor:
   - platform: template
@@ -135,12 +135,12 @@ text_sensor:
     name: "${prefix_text_sensor}Mode"
     id: ${generic_data_id_prefix}_charge_mode
     icon: mdi:speedometer
-    update_interval: ${generic_data_update_interval}
+    update_interval: never
   - platform: template
     name: "${prefix_text_sensor}Connection type"
     id: ${generic_data_id_prefix}_connection_type
     icon: mdi:transmission-tower
-    update_interval: ${generic_data_update_interval}
+    update_interval: never
   - platform: template
     name: "${prefix_text_sensor}Week schema"
     id: ${generic_data_id_prefix}_week_schema
@@ -149,7 +149,9 @@ text_sensor:
     lambda: |-
       const int start = id(g_${generic_data_id_prefix}_week_start), end = id(g_${generic_data_id_prefix}_week_end);
       if (!(start == 0 && end == 1439) && !id(esptime).now().is_valid()) return {};
-      return schedule_text(start, end, ESPTime::timezone_offset() / 60);
+      auto text = schedule_text(start, end, ESPTime::timezone_offset() / 60);
+      if (id(${generic_data_id_prefix}_week_schema).state == text) return {};
+      return text;
   - platform: template
     name: "${prefix_text_sensor}Weekend schema"
     id: ${generic_data_id_prefix}_weekend_schema
@@ -158,12 +160,14 @@ text_sensor:
     lambda: |-
       const int start = id(g_${generic_data_id_prefix}_weekend_start), end = id(g_${generic_data_id_prefix}_weekend_end);
       if (!(start == 0 && end == 1439) && !id(esptime).now().is_valid()) return {};
-      return schedule_text(start, end, ESPTime::timezone_offset() / 60);
+      auto text = schedule_text(start, end, ESPTime::timezone_offset() / 60);
+      if (id(${generic_data_id_prefix}_weekend_schema).state == text) return {};
+      return text;
   - platform: template
     name: "${prefix_text_sensor}Generic Status"
     id: ${device_name}_generic_status
     icon: mdi:information-box
-    update_interval: 5min
+    update_interval: never
     entity_category: diagnostic
   - platform: ble_client
     id: ${device_name}_generic_status_internal
@@ -286,7 +290,7 @@ text_sensor:
     name: "${prefix_text_sensor}Nexxtender Time"
     id: ${generic_data_id_prefix}_human_time
     icon: "mdi:clock-time-four"
-    update_interval: 5min
+    update_interval: never
     entity_category: diagnostic
     lambda: |-
       return id(g_${generic_data_id_prefix}_time);
@@ -376,7 +380,7 @@ script:
           timeout: 10s
       - if:
           condition:
-            lambda: return config_change().expected || !id(ble_client_connectivity).state || (!config_change().current && !config_change().unplugged);
+            lambda: return config_change().expected || !id(ble_client_connectivity).state || (!config_change().current && (!config_change().unplugged || !charger_monitor().basic.fresh(millis(), 45000U)));
           then:
             - lambda: |-
                 if (config_change().current) id(current_result).publish_state("Unconfirmed - not ready");
@@ -919,7 +923,7 @@ button:
             id(grid_result).publish_state("Select a grid type first");
             return;
           }
-          if (!id(ble_client_connectivity).state || !g.unplugged ||
+          if (!id(ble_client_connectivity).state || !g.unplugged || !charger_monitor().basic.fresh(millis(), 45000U) ||
               id(ble_transaction).is_running() || id(expected_ble_reply)) {
             id(grid_result).publish_state("Blocked - check BLE, unplug car and wait for idle");
             return;
