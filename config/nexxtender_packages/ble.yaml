@@ -10,7 +10,26 @@ globals:
 esp32_ble:
   io_capability: keyboard_only
 
+esphome:
+  on_boot:
+    priority: 300
+    then:
+      - lambda: |-
+          // The YAML disconnect trigger has no reason argument.
+          struct CloseLog final : esphome::ble_client::BLEClientNode {
+            void gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t,
+                                     esp_ble_gattc_cb_param_t *param) override {
+              if (event == ESP_GATTC_SEARCH_CMPL_EVT)
+                node_state = esphome::esp32_ble_tracker::ClientState::ESTABLISHED;
+              if (event == ESP_GATTC_CLOSE_EVT)
+                ESP_LOGW("charger", "BLE close reason=0x%02x", unsigned(param->close.reason));
+            }
+          };
+          static CloseLog observer{};
+          id(${device_name}_ble_client_id)->register_ble_node(&observer);
+
 esp32_ble_tracker:
+  id: charger_tracker
 
 ble_client:
   - mac_address: !secret nexxtender_mac
@@ -18,7 +37,8 @@ ble_client:
     on_connect:
       then:
         - lambda: |-
-            ESP_LOGD("ble_client_lambda", "Connected to BLE device");
+            ESP_LOGI("charger", "BLE connected");
+            ble_recovery().transition(millis());
             charger_monitor().connected(millis());
             id(${device_name}_ble_client_id)->pair();
             id(ble_client_connectivity).publish_state(true);
@@ -27,9 +47,39 @@ ble_client:
     on_disconnect:
       then:
         - lambda: |-
-            ESP_LOGD("ble_client_lambda", "Disconnected from BLE device");
+            if (id(ble_client_connectivity).state) {
+              ble_recovery().transition(millis());
+              ++ble_recovery().drops;
+            }
+            charger_monitor().report_last_frame(id(last_ble_frame), millis(), id(esptime).now());
             charger_monitor().connected(millis());
             id(ble_client_connectivity).publish_state(false);
+            id(${charging_basic_id_prefix}_seconds).publish_state(NAN);
+            id(${charging_basic_id_prefix}_energy).publish_state(NAN);
+            id(${charging_basic_id_prefix}_phase_count).publish_state(NAN);
+            id(${charging_advanced_id_prefix}_timestamp).publish_state(NAN);
+            id(${charging_advanced_id_prefix}_i_available).publish_state(NAN);
+            id(${charging_advanced_id_prefix}_grid_power).publish_state(NAN);
+            id(${charging_advanced_id_prefix}_car_power).publish_state(NAN);
+            id(${charging_car_id_prefix}_timestamp).publish_state(NAN);
+            id(${charging_car_id_prefix}_current).publish_state(NAN);
+            id(${charging_car_id_prefix}_l1).publish_state(NAN);
+            id(${charging_car_id_prefix}_l2).publish_state(NAN);
+            id(${charging_car_id_prefix}_l3).publish_state(NAN);
+            id(${charging_car_id_prefix}_p1).publish_state(NAN);
+            id(${charging_car_id_prefix}_p2).publish_state(NAN);
+            id(${charging_car_id_prefix}_p3).publish_state(NAN);
+            id(${charging_grid_id_prefix}_timestamp).publish_state(NAN);
+            id(${charging_grid_id_prefix}_l1).publish_state(NAN);
+            id(${charging_grid_id_prefix}_l2).publish_state(NAN);
+            id(${charging_grid_id_prefix}_l3).publish_state(NAN);
+            id(${charging_grid_id_prefix}_consumed).publish_state(NAN);
+            id(${charging_grid_id_prefix}_interval).publish_state(NAN);
+            id(grid_power_consumed).publish_state(NAN);
+            id(grid_power_produced).publish_state(NAN);
+            id(${charging_basic_id_prefix}_status).publish_state("unknown");
+            id(${charging_basic_id_prefix}_discriminator).publish_state("unknown");
+            id(${charging_advanced_id_prefix}_car_power_mode).publish_state("unknown");
             config_change().unplugged = false;
             if (config_change().current) id(current_result).publish_state("Disconnected - unconfirmed");
             else if (config_change().active()) id(grid_result).publish_state("Disconnected - unconfirmed");
@@ -43,7 +93,12 @@ ble_client:
         - script.stop: script_write_config
         - script.stop: script_write_cbor_config
         - script.stop: script_write_time
-        - esp32_ble_tracker.start_scan:
+        - if:
+            condition:
+              lambda: return id(${device_name}_ble_client_id)->enabled;
+            then:
+              - esp32_ble_tracker.start_scan:
+                  continuous: true
     on_passkey_notification:
       then:
         - logger.log:
@@ -81,35 +136,101 @@ switch:
       - globals.set:
           id: g_ble_client_manual_disconnect
           value: "0"
+      - if:
+          condition:
+            lambda: return !id(ble_client_connectivity).state;
+          then:
+            - esp32_ble_tracker.start_scan:
+                continuous: true
     on_turn_off:
       - globals.set:
           id: g_ble_client_manual_disconnect
           value: "1"
+      - lambda: |-
+          ble_recovery().armed = false;
+          ble_recovery().transition(millis());
+      - esp32_ble_tracker.stop_scan:
 
 sensor:
+  - platform: template
+    name: "${prefix_sensor}BLE Disconnects"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return ble_recovery().drops;
+  - platform: template
+    name: "${prefix_sensor}BLE Recovery Attempts"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return ble_recovery().attempts;
   - platform: ble_client
     type: rssi
     ble_client_id: ${device_name}_ble_client_id
     name: ${prefix_switch}BLE RSSI
     update_interval: 5min
 
+text_sensor:
+  - platform: template
+    name: "${prefix_text_sensor}Last BLE Frame"
+    id: last_ble_frame
+    entity_category: diagnostic
+    update_interval: never
+
 interval:
   - interval: 5s
     then:
       - lambda: |-
-          if (!id(ble_client_connectivity).state || id(g_ble_client_manual_disconnect) ||
-              config_change().active() || id(expected_ble_reply) != 0) return;
           auto &m = charger_monitor();
+          auto &r = ble_recovery();
+          auto *client = id(${device_name}_ble_client_id);
+          const bool enabled = client->enabled && !id(g_ble_client_manual_disconnect);
+          const bool online = id(ble_client_connectivity).state;
+          const bool pending = config_change().active() || id(expected_ble_reply) ||
+                               id(ble_transaction).is_running();
+          const uint32_t now = millis();
+          switch (r.tick(now, enabled, online, m.grid.fresh(now, 60000), pending)) {
+            case BleRecovery::REBOOT:
+              ESP_LOGE("charger", "BLE offline for 10 minutes, restarting ESP");
+              App.safe_reboot();
+              return;
+            case BleRecovery::ABORT:
+              ESP_LOGW("charger", "BLE transaction stuck for 120s, disconnecting");
+              client->disconnect();
+              return;
+            case BleRecovery::RESET_CLIENT:
+              ESP_LOGW("charger", "Cycling BLE client after failed reconnect");
+              // An idle client ignores disconnect(). Cycle a running scan too.
+              if (id(charger_tracker).scan_running()) {
+                id(charger_tracker).stop_scan();
+                id(charger_tracker).set_scan_continuous(true);
+              }
+              client->set_enabled(false);
+              client->set_enabled(true);
+              // Fall through and resume scanning if idle.
+              [[fallthrough]];
+            case BleRecovery::SCAN:
+              if (client->state() == esphome::esp32_ble_tracker::ClientState::IDLE) {
+                id(charger_tracker).set_scan_continuous(true);
+                id(charger_tracker).start_scan_if_idle();
+              }
+              return;
+            default: break;
+          }
+          if (!enabled || !online || pending || r.aborting) return;
           if (m.recover(millis(), m.basic.seen && id(g_${charging_basic_id_prefix}_status_id) == 2)) {
             ESP_LOGW("charger", "BLE telemetry stale, reconnecting");
             // Leave enabled. on_disconnect restarts scanning for auto-connect.
-            id(${device_name}_ble_client_id)->disconnect();
+            r.transition(now);
+            r.aborting = true;
+            client->disconnect();
           }
   - interval: 60s
     then:
       - lambda: |-
           if (!id(ble_client_connectivity).state) return;
           auto &m = charger_monitor();
+          m.report_last_frame(id(last_ble_frame), millis(), id(esptime).now());
           ESP_LOGI("charger", "Valid frames since connect or last report: basic=%u grid=%u car=%u advanced=%u",
                    unsigned(m.basic.count), unsigned(m.grid.count), unsigned(m.car.count), unsigned(m.advanced.count));
           m.basic.count = m.grid.count = m.car.count = m.advanced.count = 0;
