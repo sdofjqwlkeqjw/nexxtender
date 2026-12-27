@@ -40,7 +40,7 @@ class Telemetry(unittest.TestCase):
         ble = package("ble")
         tick = ble["interval"][0]["then"][0]["lambda"]
         guard = tick.index("!enabled || !online || pending || r.aborting")
-        for read in ["_charging_advanced_data).update()", "charger_ble_rssi).update()"]:
+        for read in ["_charging_advanced_data).update()", "_charging_basic_data).update()", "charger_ble_rssi).update()"]:
             self.assertLess(guard, tick.index(read))
             self.assertLess(tick.index("!client->connected()"), tick.index(read))
         advanced = package("charging_advanced_data")["text_sensor"][-1]
@@ -66,3 +66,15 @@ class Telemetry(unittest.TestCase):
         self.assertEqual(steps[1]["if"]["then"], [
             {"lambda": "config_change().finish();"}, {"script.stop": "apply_config_change"}])
         self.assertIn("g.begin_read()", steps[2]["lambda"])
+
+    def test_basic_parser_receives_binary_gatt_data(self):
+        ble = package("ble")
+        observer = ble["esphome"]["on_boot"]["then"][0]["lambda"]
+        self.assertIn("param->read.value_len", observer)
+        self.assertIn("param->notify.value_len", observer)
+        self.assertEqual(observer.count("id(handle_basic_packet).execute("), 2)
+        basic = package("charging_basic_data")
+        self.assertNotIn("on_value", basic["text_sensor"][-1])
+        parser = next(s for s in basic["script"] if s["id"] == "handle_basic_packet")["then"][0]["lambda"]
+        self.assertIn("x.size() < 14", parser)
+        self.assertLess(parser.index("Rejected Basic packet"), parser.index("basic.received"))

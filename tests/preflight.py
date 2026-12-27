@@ -35,8 +35,12 @@ source = ""
 handlers = {}
 for group in ["basic", "grid", "car", "advanced"]:
     packet = load("charging_" + group + "_data")["text_sensor"][-1]
-    trigger = "on_value" if group in ("basic", "advanced") else "on_notify"
-    handlers[group] = adapt(packet[trigger]["then"]["lambda"])
+    if group == "basic":
+        handler = next(s for s in load("charging_basic_data")["script"] if s["id"] == "handle_basic_packet")
+        handlers[group] = adapt(handler["then"][0]["lambda"])
+    else:
+        trigger = "on_value" if group == "advanced" else "on_notify"
+        handlers[group] = adapt(packet[trigger]["then"]["lambda"])
 expire = next(s for s in load("ble")["script"] if s["id"] == "expire_telemetry")
 handlers["expire"] = adapt(expire["then"][0]["lambda"])
 for name in sorted(set(re.findall(r"\bid\((\w+)\)", "\n".join(handlers.values())))):
