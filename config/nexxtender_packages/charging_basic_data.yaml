@@ -313,7 +313,7 @@ text_sensor:
     characteristic_uuid: ${ble_uuid_charging_basic_characteristic}
     notify: true
     update_interval: never
-    on_notify:
+    on_value:
       then:
         lambda: |-
           config_change().unplugged = x.size() >= 14 && getByte(x, 3) == 'A' && getByte(x, 2) != 2;

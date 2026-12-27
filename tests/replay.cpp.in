@@ -38,6 +38,10 @@ int esp_ble_gattc_write_char_descr(int iface, int conn, int handle, size_t n,
     return ESP_OK;
 }
 int main() {
+    Entity<std::string> grid_result;
+    Entity<bool> ble_client_connectivity{true};
+    struct Transaction { bool is_running() const { return false; } } ble_transaction;
+    int expected_ble_reply = 0;
 // INSERT_CALLBACKS
     auto &m=charger_monitor();
     m.connected(t);
@@ -48,7 +52,19 @@ int main() {
     }
     assert(!m.basic.seen && !m.grid.seen && !m.car.seen && !m.advanced.seen);
     std::string b(14,0), g(14,0), c(16,0), a(14,0);
+    assert(needs_refresh() && blocked());
+    assert(grid_result.state=="Blocked - charging status timeout");
+    b[3]='A'; b[2]=3; basic(b);
+    assert(!needs_refresh() && !blocked());
+    t += 45000;
+    assert(needs_refresh() && blocked());
+    basic("short"); assert(needs_refresh() && blocked());
+    basic(b); assert(!needs_refresh() && !blocked());
+    expected_ble_reply=1; assert(blocked()); expected_ble_reply=0;
+    ble_client_connectivity.state=false; assert(blocked()); ble_client_connectivity.state=true;
+    b[2]=2; b[3]='A'; basic(b); assert(blocked());
     b[2]=2; b[3]='B'; basic(b);
+    assert(!needs_refresh() && blocked());
     assert(basic_status.state=="Plugged");
     printf("OBSERVE: pilot B + discriminator 2 -> %s / %s\n",
            basic_status.state.c_str(),basic_discriminator.state.c_str());

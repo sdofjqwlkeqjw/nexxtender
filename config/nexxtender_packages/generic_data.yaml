@@ -313,8 +313,38 @@ script:
   # Own the configuration channel through fresh read, READY, SUCCESS and readback.
   - id: apply_config_change
     then:
+      # The target already reserves the configuration channel while we wait.
+      - if:
+          condition:
+            lambda: return !config_change().current && !charger_monitor().basic.fresh(millis(), 45000U);
+          then:
+            - lambda: |-
+                id(grid_result).publish_state("Refreshing charging status");
+                id(${device_name}_charging_basic_data).update();
+            - wait_until:
+                condition:
+                  lambda: return charger_monitor().basic.fresh(millis(), 45000U);
+                timeout: 5s
+      - if:
+          condition:
+            lambda: |-
+              if (config_change().current) return false;
+              const char *reason = nullptr;
+              if (!id(ble_client_connectivity).state) reason = "Blocked - BLE disconnected";
+              else if (!charger_monitor().basic.fresh(millis(), 45000U)) reason = "Blocked - charging status timeout";
+              else if (!config_change().unplugged) reason = "Blocked - unplug car and stop charging";
+              else if (id(ble_transaction).is_running() || id(expected_ble_reply)) reason = "Blocked - BLE busy";
+              if (reason) id(grid_result).publish_state(reason);
+              return reason != nullptr;
+          then:
+            - lambda: config_change().finish();
+            - script.stop: apply_config_change
       - lambda: |-
           auto &g = config_change();
+          if (!g.current) {
+            id(grid_choice).publish_state("Select...");
+            id(grid_result).publish_state("Reading");
+          }
           g.begin_read();
       - ble_client.ble_write:
           id: ${device_name}_ble_client_id
@@ -359,7 +389,8 @@ script:
                   (config_change().current ? id(current_result) : id(grid_result))->publish_state("Already configured");
                 } else {
                   if (g.current) id(current_result).publish_state("Blocked - invalid configuration");
-                  else id(grid_result).publish_state("Blocked - invalid configuration or car connected");
+                  else if (!g.unplugged) id(grid_result).publish_state("Blocked - unplug car and stop charging");
+                  else id(grid_result).publish_state("Blocked - invalid configuration");
                 }
                 g.finish();
                 if (refresh_legacy) id(script_read_config_old).execute();
@@ -384,7 +415,10 @@ script:
           then:
             - lambda: |-
                 if (config_change().current) id(current_result).publish_state("Unconfirmed - not ready");
-                else id(grid_result).publish_state("Not ready or car connected");
+                else if (!id(ble_client_connectivity).state) id(grid_result).publish_state("Blocked - BLE disconnected");
+                else if (config_change().expected) id(grid_result).publish_state("Blocked - READY timeout");
+                else if (!charger_monitor().basic.fresh(millis(), 45000U)) id(grid_result).publish_state("Blocked - charging status expired");
+                else id(grid_result).publish_state("Blocked - unplug car and stop charging");
                 config_change().finish();
             - script.stop: apply_config_change
       - lambda: |-
@@ -917,21 +951,25 @@ button:
     on_press:
       - lambda: |-
           auto &g = config_change();
-          if (g.active() || id(apply_config_change).is_running()) return;
+          if (g.active() || id(apply_config_change).is_running()) {
+            id(grid_result).publish_state("Blocked - configuration busy");
+            return;
+          }
           const auto choice = id(grid_choice).current_option();
           if (choice != "Tri" && choice != "Mono/Tri+N") {
             id(grid_result).publish_state("Select a grid type first");
             return;
           }
-          if (!id(ble_client_connectivity).state || !g.unplugged || !charger_monitor().basic.fresh(millis(), 45000U) ||
-              id(ble_transaction).is_running() || id(expected_ble_reply)) {
-            id(grid_result).publish_state("Blocked - check BLE, unplug car and wait for idle");
+          if (!id(ble_client_connectivity).state) {
+            id(grid_result).publish_state("Blocked - BLE disconnected");
+            return;
+          }
+          if (id(ble_transaction).is_running() || id(expected_ble_reply)) {
+            id(grid_result).publish_state("Blocked - BLE busy");
             return;
           }
           g.target = choice == "Tri" ? 3 : 0;
           g.cbor = g.has_cbor;
-          id(grid_choice).publish_state("Select...");
-          id(grid_result).publish_state("Reading");
           id(config_watchdog).execute();
           id(apply_config_change).execute();
   - platform: template
