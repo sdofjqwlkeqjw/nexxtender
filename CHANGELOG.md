@@ -1,6 +1,13 @@
 # Changelog
 
-## v6.0.3 (unreleased)
+## v6.0.4 (unreleased)
+
+- Recover individual BLE feeds before reconnecting. Allow car telemetry to be silent when plugged in and idle.
+- Keep expired data invalid across timer wrap. Expose four feed ages and the last BLE close reason.
+- Run unit tests, simulated BLE faults and four firmware profile comparisons on pull requests.
+- Clarify the legacy Grid Consumed field and the distinction between an open session and active charging.
+
+## v6.0.3
 
 - Feed car and grid measurements directly from BLE notifications. Keep the existing units and delta filters. Power samples still reach the energy integrator even when unchanged.
 - Read static device information on discovery with one retry for missing values. Pause scheduled power and RSSI reads during disconnects and configuration or clock transactions.
