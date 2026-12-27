@@ -59,7 +59,7 @@ for key, body in handlers.items():
 # Replay the grid preflight against the same Basic parser as live telemetry.
 steps = next(s["then"] for s in load("generic_data")["script"] if s["id"] == "apply_config_change")
 for name, step in zip(("needs_refresh", "blocked"), steps):
-    source += "auto " + name + " = [&]() { " + step["if"]["condition"]["lambda"] + " };\n"
+    source += "auto " + name + " = [&]() { " + adapt(step["if"]["condition"]["lambda"]) + " };\n"
 
 # Exercise the exact ESPHome dispatch code without a BLE stack.
 watchdog = load("ble")["interval"][0]["then"][0]["lambda"]

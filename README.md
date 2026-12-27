@@ -783,6 +783,15 @@ Check **Connection type** before making changes. With the vehicle unplugged and 
 - **Mono/Tri+N** for single phase or three phases with neutral.
 - **Tri** for 3 × 230 V without neutral.
 
+Some Nexxtender Home units (observed on model 60207, firmware 3.65.0) report the exact 14-byte empty stopped packet `00 00 03 00 00 00 00 00 00 00 00 00 00 00` after unplugging instead of pilot A. This is accepted as current telemetry but remains Unknown by default. Only after physically testing plug/unplug on your own charger and confirming this signature and a different plugged state, opt in in your device YAML:
+
+```yaml
+substitutions:
+  basic_zero_pilot_stopped_is_unplugged: "true"
+```
+
+This compatibility option applies only to that exact packet. The grid type write additionally requires fresh zero vehicle currents and power, both before starting and immediately before writing. Always physically unplug the vehicle before pressing Nettype bevestigen; the compatibility packet is not an independent electrical interlock.
+
 Have the installation and current transformer arrangement verified before changing this setting. The control leaves charging phases and current limits untouched. If confirmation fails, check the device configuration before trying again. There is no automatic retry.
 
 ## HTTP API Integration (Optional)

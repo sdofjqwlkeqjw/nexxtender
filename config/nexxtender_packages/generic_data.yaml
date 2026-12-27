@@ -333,6 +333,8 @@ script:
               if (!id(ble_client_connectivity).state) reason = "Blocked - BLE disconnected";
               else if (!charger_monitor().basic.fresh(millis(), 45000U)) reason = "Blocked - charging status timeout";
               else if (!config_change().unplugged) reason = "Blocked - unplug car and stop charging";
+              else if (config_change().zero_pilot_unplugged && !zero_pilot_idle(millis(), id(${charging_car_id_prefix}_l1).state, id(${charging_car_id_prefix}_l2).state, id(${charging_car_id_prefix}_l3).state, id(${charging_advanced_id_prefix}_car_power).state))
+                reason = "Blocked - idle vehicle telemetry not confirmed";
               else if (id(ble_transaction).is_running() || id(expected_ble_reply)) reason = "Blocked - BLE busy";
               if (reason) id(grid_result).publish_state(reason);
               return reason != nullptr;
@@ -411,13 +413,14 @@ script:
           timeout: 10s
       - if:
           condition:
-            lambda: return config_change().expected || !id(ble_client_connectivity).state || (!config_change().current && (!config_change().unplugged || !charger_monitor().basic.fresh(millis(), 45000U)));
+            lambda: return config_change().expected || !id(ble_client_connectivity).state || (!config_change().current && (!config_change().unplugged || !charger_monitor().basic.fresh(millis(), 45000U) || (config_change().zero_pilot_unplugged && !zero_pilot_idle(millis(), id(${charging_car_id_prefix}_l1).state, id(${charging_car_id_prefix}_l2).state, id(${charging_car_id_prefix}_l3).state, id(${charging_advanced_id_prefix}_car_power).state))));
           then:
             - lambda: |-
                 if (config_change().current) id(current_result).publish_state("Unconfirmed - not ready");
                 else if (!id(ble_client_connectivity).state) id(grid_result).publish_state("Blocked - BLE disconnected");
                 else if (config_change().expected) id(grid_result).publish_state("Blocked - READY timeout");
                 else if (!charger_monitor().basic.fresh(millis(), 45000U)) id(grid_result).publish_state("Blocked - charging status expired");
+                else if (config_change().zero_pilot_unplugged && !zero_pilot_idle(millis(), id(${charging_car_id_prefix}_l1).state, id(${charging_car_id_prefix}_l2).state, id(${charging_car_id_prefix}_l3).state, id(${charging_advanced_id_prefix}_car_power).state)) id(grid_result).publish_state("Blocked - idle vehicle telemetry not confirmed");
                 else id(grid_result).publish_state("Blocked - unplug car and stop charging");
                 config_change().finish();
             - script.stop: apply_config_change

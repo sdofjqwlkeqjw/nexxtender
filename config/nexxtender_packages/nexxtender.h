@@ -171,6 +171,21 @@ inline uint8_t getByte(const std::string &x, size_t i) {
     return i < x.size() ? static_cast<uint8_t>(x[i]) : 0;
 }
 
+// Observed on Nexxtender Home FW 3.65.0 after a physical unplug.
+// A zero pilot by itself is not evidence that the vehicle is disconnected.
+inline bool zero_pilot_stopped_packet(const std::string &x) {
+    if (x.size() != 14 || getByte(x, 2) != 3) return false;
+    for (size_t i = 0; i < x.size(); ++i)
+        if (i != 2 && getByte(x, i) != 0) return false;
+    return true;
+}
+
+inline bool zero_pilot_idle(uint32_t now, float l1, float l2, float l3, float power) {
+    const auto &m = charger_monitor();
+    return m.basic.fresh(now, 10000U) && m.car.fresh(now, 15000U) && m.advanced.fresh(now, 30000U) &&
+           l1 == 0.0f && l2 == 0.0f && l3 == 0.0f && power == 0.0f;
+}
+
 inline uint16_t getUShort(const std::string &x, size_t i) {
     if (i >= x.size() || x.size() - i < 2) return 0;
     return getByte(x, i) | (getByte(x, i + 1) << 8);
@@ -361,6 +376,7 @@ struct ConfigChange {
     }
 
     bool unplugged = false;
+    bool zero_pilot_unplugged = false;
     bool cbor = false;
     int target = -1;
     int expected = 0;

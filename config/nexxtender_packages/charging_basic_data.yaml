@@ -3,12 +3,18 @@ substitutions:
   charging_basic_prefix: Charging
   charging_basic_id_prefix: charging_basic
   charging_basic_update_interval: 60s
+  # Opt in only after confirming the 00/03 empty packet on the local charger.
+  basic_zero_pilot_stopped_is_unplugged: "false"
   http_base_url: '""'
   http_post_enabled: "false"
   http_x_api_key: '""'
   mqtt_publish_enabled: "false"
 
 globals:
+  - id: g_basic_zero_pilot_compat
+    type: bool
+    restore_value: no
+    initial_value: ${basic_zero_pilot_stopped_is_unplugged}
   - id: g_${charging_basic_id_prefix}_seconds
     type: uint16_t
   - id: g_${charging_basic_id_prefix}_energy
@@ -113,8 +119,10 @@ script:
       - lambda: |-
           // Only a complete, recognised pilot state may authorise a grid update.
           config_change().unplugged = false;
+          config_change().zero_pilot_unplugged = false;
           const auto pilot = getByte(x, 3);
-          if (x.size() < 14 || pilot < 'A' || pilot > 'F') {
+          const bool empty_stopped = zero_pilot_stopped_packet(x);
+          if (x.size() < 14 || (!empty_stopped && (pilot < 'A' || pilot > 'F'))) {
             static uint32_t last_rejected = 0;
             static bool reported = false;
             if (!reported || millis() - last_rejected >= 30000U) {
@@ -126,9 +134,11 @@ script:
             return;
           }
           if (!charger_monitor().basic.fresh(millis(), 45000U))
-            ESP_LOGI("charger_basic", "Valid Basic packet: len=%u pilot=%c discriminator=%u",
-                     unsigned(x.size()), char(pilot), unsigned(getByte(x, 2)));
-          config_change().unplugged = pilot == 'A' && getByte(x, 2) != 2;
+            ESP_LOGI("charger_basic", "Valid Basic packet: len=%u pilot=0x%02x discriminator=%u",
+                     unsigned(x.size()), unsigned(pilot), unsigned(getByte(x, 2)));
+          const bool zero_unplugged = empty_stopped && id(g_basic_zero_pilot_compat);
+          config_change().zero_pilot_unplugged = zero_unplugged;
+          config_change().unplugged = zero_unplugged || (pilot == 'A' && getByte(x, 2) != 2);
           charger_monitor().basic.received(millis());
           logd_x("${device_name}_charging_basic_data", x);
           
@@ -158,6 +168,10 @@ script:
           publish_if_changed(id(${charging_basic_id_prefix}_discriminator), value_string);
           
           switch (pilot) {
+              case 0:
+                  value_string = zero_unplugged ? "Unplugged" : "Unknown";
+                  value = zero_unplugged ? 4 : 0;
+                  break;
               case 'B':
                   value_string = "Plugged";
                   value = 1;
