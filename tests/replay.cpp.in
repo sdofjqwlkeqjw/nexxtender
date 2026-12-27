@@ -183,8 +183,14 @@ int main() {
     t+=45000; grid(g);car(c);advanced(a);
     dispatch(true);
     assert(writes==3);  // no cached descriptor from a previous connection
-    t+=15000; dispatch(true);
-    assert(mock_client.disconnects==1 && ble_recovery().aborting);
+    t+=15000; grid(g);car(c);advanced(a); dispatch(true);
+    assert(mock_client.disconnects==0 && !ble_recovery().aborting);
+    for (int i=0;i<120;i++) {
+        t+=5000; grid(g);car(c);advanced(a); dispatch(false);
+        assert(mock_client.disconnects==0 && !m.basic.seen);
+    }
+    assert(blocked()); // no accepted Basic packet must never permit a write
+    basic(b); assert(m.basic.seen);
     puts("PASS: descriptor selection, advanced retry, recovery and missing descriptor fallback");
     return 0;
 }
