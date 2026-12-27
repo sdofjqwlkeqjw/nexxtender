@@ -95,7 +95,8 @@ struct ChargerMonitor {
     uint32_t probe_start = 0;
     bool cooling = false;
     uint8_t info_index = 0;
-    uint32_t last_power_poll = 0, last_rssi_poll = 0;
+    uint32_t last_power_poll = 0, last_rssi_poll = 0, last_basic_poll = 0;
+    uint32_t last_basic_probe = 0;
     static bool due(uint32_t now, uint32_t &last, uint32_t interval) {
         if (now - last < interval) return false;
         last = now;
@@ -106,6 +107,8 @@ struct ChargerMonitor {
         info_index = 0;
         since = last_power_poll = now;  // discovery already requests power
         last_rssi_poll = now - 300000U;
+        last_basic_poll = now - 30000U;
+        last_basic_probe = now - 60000U;
         basic.reset(); grid.reset(); car.reset(); advanced.reset();
     }
     // ISO text preserves seconds. A float epoch would round to ~2 minutes.
@@ -133,6 +136,12 @@ struct ChargerMonitor {
                 default: return false;
             }
         };
+        // Never-seen Basic alone must not tear down live grid/power telemetry.
+        // Retry periodically, but retain reconnect escalation if other feeds fail
+        // or a previously working Basic feed goes stale.
+        const bool isolated_basic = !basic.seen && grid.fresh(now, 45000U) && advanced.fresh(now, 45000U);
+        if (probing == BASIC && isolated_basic && now - probe_start >= 15000U)
+            probing = HEALTHY;
         if (probing != HEALTHY && missing(probing)) {
             if (now - probe_start < 15000U || cooling) return HEALTHY;
             recovery = now;
@@ -143,6 +152,8 @@ struct ChargerMonitor {
         probing = HEALTHY;
         for (auto stream : {BASIC, GRID, ADVANCED, CAR}) {
             if (missing(stream)) {
+                if (stream == BASIC && isolated_basic && now - last_basic_probe < 60000U) continue;
+                if (stream == BASIC) last_basic_probe = now;
                 probing = stream;
                 probe_start = now;
                 return stream;
