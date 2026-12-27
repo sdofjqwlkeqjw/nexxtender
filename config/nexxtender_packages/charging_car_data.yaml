@@ -88,6 +88,7 @@ sensor:
     accuracy_decimals: 2
     filters:
       - lambda: return x / 1000;
+      - delta: 0.0005
     lambda: |-
       if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
       return id(g_${charging_car_id_prefix}_p1);
@@ -102,6 +103,7 @@ sensor:
     accuracy_decimals: 2
     filters:
       - lambda: return x / 1000;
+      - delta: 0.0005
     lambda: |-
       if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
       return id(g_${charging_car_id_prefix}_p2);
@@ -116,6 +118,7 @@ sensor:
     accuracy_decimals: 2
     filters:
       - lambda: return x / 1000;
+      - delta: 0.0005
     lambda: |-
       if (!charger_monitor().car.fresh(millis(), 45000U)) return {};
       return id(g_${charging_car_id_prefix}_p3);

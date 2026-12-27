@@ -45,8 +45,32 @@ class Telemetry(unittest.TestCase):
             self.assertLess(tick.index("!client->connected()"), tick.index(read))
         advanced = package("charging_advanced_data")["text_sensor"][-1]
         self.assertEqual(advanced["update_interval"], "never")
-        self.assertIn("_grid_power).publish_state(getSignedInt(x, 6))",
+        self.assertIn("_grid_power).publish_state(grid_watts)",
                       advanced["on_value"]["then"]["lambda"])
+
+    def test_energy_sources_use_every_advanced_sample(self):
+        config = package("charging_advanced_data")
+        callback = config["text_sensor"][-1]["on_value"]["then"]["lambda"]
+        sensors = {sensor["id"]: sensor for sensor in config["sensor"] if "id" in sensor}
+        for name in ["${charging_advanced_id_prefix}_grid_power", "grid_power_consumed", "grid_power_produced"]:
+            with self.subTest(name=name):
+                self.assertEqual(sensors[name]["update_interval"], "never")
+                self.assertNotIn("lambda", sensors[name])
+                self.assertNotIn("filters", sensors[name])
+                self.assertLess(callback.index("x.size() < 14"),
+                                callback.index("id(" + name + ").publish_state("))
+                integrator = next(sensor for sensor in config["sensor"]
+                                  if sensor["platform"] == "integration" and sensor["sensor"] == name)
+                self.assertIn({"delta": "0.0005"}, integrator["filters"])
+
+    def test_display_filters_preserve_native_resolution(self):
+        for feed, fields in [("basic", {"seconds": "0.5", "energy": "0.0005"}),
+                             ("car", {"p1": "0.0005", "p2": "0.0005", "p3": "0.0005"})]:
+            sensors = {sensor["id"].split("}_")[-1]: sensor
+                       for sensor in package("charging_" + feed + "_data")["sensor"]}
+            for name, delta in fields.items():
+                with self.subTest(feed=feed, name=name):
+                    self.assertIn({"delta": delta}, sensors[name]["filters"])
 
     def test_grid_type_checks_basic_age_before_commit(self):
         config = package("generic_data")

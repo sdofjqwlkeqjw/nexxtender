@@ -99,6 +99,21 @@ int main() {
     assert(car_current.state==175 && grid_consumed.state==-1);
     assert(advanced_grid_power.state==-1 && advanced_car_power.state==800);
     assert(advanced_grid_power.count==2 && advanced_i_available.count==1);
+    assert(grid_power_consumed.state==0 && grid_power_produced.state==1);
+    assert(grid_power_consumed.count==2 && grid_power_produced.count==2);
+    a[6]=100; a[7]=a[8]=a[9]=0;
+    advanced(a); advanced(a);
+    assert(grid_power_consumed.state==100 && grid_power_produced.state==0);
+    assert(grid_power_consumed.count==4 && grid_power_produced.count==4);
+    a[6]=0; advanced(a);
+    assert(grid_power_consumed.state==0 && grid_power_produced.state==0);
+    a[9]=char(128); advanced(a);
+    assert(grid_power_consumed.state==0 && grid_power_produced.state==2147483648.0f);
+    advanced(a.substr(0,13));
+    assert(grid_power_consumed.count==6 && grid_power_produced.count==6);
+    // Restore the original export reading for the endurance replay.
+    a[6]=a[7]=a[8]=a[9]=char(255); advanced(a);
+    assert(grid_power_consumed.state==0 && grid_power_produced.state==1);
     assert(script_read_config.count==1);
     puts("PASS: packet lengths, pilot states, signed fields, repeated samples");
     BleRecovery r;
@@ -139,6 +154,8 @@ int main() {
                 assert((lost==1)==std::isnan(grid_l1.state));
                 assert((lost==2)==std::isnan(car_current.state));
                 assert((lost==3)==std::isnan(advanced_grid_power.state));
+                assert((lost==3)==std::isnan(grid_power_consumed.state));
+                assert((lost==3)==std::isnan(grid_power_produced.state));
             }
             auto action = m.repair(t, m.basic.fresh(t,45000) && g_basic_status_id==2);
             if(action==M::RECONNECT){
@@ -161,6 +178,7 @@ int main() {
     puts("PASS: affected feed expires after 45s and recovers on fresh packet");
     expire(true);
     assert(std::isnan(grid_l1.state) && std::isnan(car_current.state));
+    assert(std::isnan(grid_power_consumed.state) && std::isnan(grid_power_produced.state));
     m.connected(t);
     r.transition(t);
     int restarts=0;
