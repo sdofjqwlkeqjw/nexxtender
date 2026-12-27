@@ -79,6 +79,8 @@ sensor:
     unit_of_measurement: s
     state_class: measurement
     accuracy_decimals: 0
+    filters:
+      - delta: 0.5
     update_interval: ${charging_basic_update_interval}
     lambda: |-
       if (!charger_monitor().basic.fresh(millis(), 45000U)) return {};
@@ -93,6 +95,7 @@ sensor:
     accuracy_decimals: 2
     filters:
       - lambda: return x / 1000;
+      - delta: 0.0005
     update_interval: ${charging_basic_update_interval}
     lambda: |-
       if (!charger_monitor().basic.fresh(millis(), 45000U)) return {};
