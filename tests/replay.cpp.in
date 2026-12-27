@@ -56,6 +56,25 @@ int main() {
     assert(grid_result.state=="Blocked - charging status timeout");
     b[3]='A'; b[2]=3; basic(b);
     assert(!needs_refresh() && !blocked());
+    // Real captured unplugged frame: 00 00 03 00 ... 00. Without opt-in it must not permit writes.
+    std::string stopped(14, 0); stopped[2] = 3;
+    basic(stopped); assert(!needs_refresh() && blocked() && basic_status.state == "Unknown");
+    g_basic_zero_pilot_compat = 1;
+    basic(stopped); assert(basic_status.state == "Unplugged" && config_change().zero_pilot_unplugged);
+    assert(blocked()); // no fresh independent car/advanced data yet
+    m.car.received(t); m.advanced.received(t);
+    car_l1.state = car_l2.state = car_l3.state = advanced_car_power.state = 0;
+    assert(!blocked());
+    car_l1.state = 1; assert(blocked()); car_l1.state = 0;
+    advanced_car_power.state = 1; assert(blocked()); advanced_car_power.state = 0;
+    t += 15000; assert(blocked()); // stale car telemetry
+    m.car.received(t); m.advanced.received(t); basic(stopped); assert(!blocked());
+    stopped[13] = 1; basic(stopped); assert(blocked()); // not the captured signature
+    stopped[13] = 0; basic(stopped); assert(!blocked());
+    stopped[2] = 2; basic(stopped); assert(blocked()); // not stopped
+    b[3]='B'; b[2]=1; basic(b); assert(blocked()); // plugged but not charging
+    b[3]='A'; b[2]=3; basic(b); assert(!blocked());
+    g_basic_zero_pilot_compat = 0;
     t += 45000;
     assert(needs_refresh() && blocked());
     basic("short"); assert(needs_refresh() && blocked());
