@@ -778,7 +778,7 @@ cards:
 
 ## Grid type in Home Assistant
 
-Check **Connection type** before making changes. With the vehicle unplugged and Bluetooth connected, choose **Nettype** under Configuration and press **Nettype bevestigen**. The selector resets after submission. **Nettype status** reports the result. Only a fresh readback confirms a write.
+Check **Connection type** before making changes. With the vehicle unplugged and Bluetooth connected, choose **Nettype** under Configuration and press **Nettype bevestigen**. The selector resets after submission. **Nettype status** reports the result. If the charging status is missing or at least 45 seconds old, the device requests one BLE reading and waits up to 5 seconds for a valid update. The vehicle must still be unplugged and the status fresh immediately before writing. Only a fresh readback confirms a write.
 
 - **Mono/Tri+N** for single phase or three phases with neutral.
 - **Tri** for 3 × 230 V without neutral.

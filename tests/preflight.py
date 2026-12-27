@@ -35,7 +35,7 @@ source = ""
 handlers = {}
 for group in ["basic", "grid", "car", "advanced"]:
     packet = load("charging_" + group + "_data")["text_sensor"][-1]
-    trigger = "on_value" if group == "advanced" else "on_notify"
+    trigger = "on_value" if group in ("basic", "advanced") else "on_notify"
     handlers[group] = adapt(packet[trigger]["then"]["lambda"])
 expire = next(s for s in load("ble")["script"] if s["id"] == "expire_telemetry")
 handlers["expire"] = adapt(expire["then"][0]["lambda"])
@@ -51,6 +51,11 @@ for name in sorted(set(re.findall(r"\bid\((\w+)\)", "\n".join(handlers.values())
 for key, body in handlers.items():
     arg = "bool force" if key == "expire" else "const std::string &x"
     source += f"auto {key} = [&]({arg}) {{\n{body}\n}};\n"
+
+# Replay the grid preflight against the same Basic parser as live telemetry.
+steps = next(s["then"] for s in load("generic_data")["script"] if s["id"] == "apply_config_change")
+for name, step in zip(("needs_refresh", "blocked"), steps):
+    source += "auto " + name + " = [&]() { " + step["if"]["condition"]["lambda"] + " };\n"
 
 # Exercise the exact ESPHome dispatch code without a BLE stack.
 watchdog = load("ble")["interval"][0]["then"][0]["lambda"]

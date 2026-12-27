@@ -52,5 +52,17 @@ class Telemetry(unittest.TestCase):
         config = package("generic_data")
         transaction = next(s for s in config["script"] if s["id"] == "apply_config_change")
         check = next(a["if"]["condition"]["lambda"] for a in transaction["then"]
-                     if "if" in a and "unplugged" in a["if"]["condition"].get("lambda", ""))
+                     if "if" in a and "config_change().expected" in a["if"]["condition"].get("lambda", "")
+                     and "unplugged" in a["if"]["condition"].get("lambda", ""))
         self.assertIn("basic.fresh(millis(), 45000U)", check)
+
+    def test_grid_refresh_is_bounded_and_before_config_read(self):
+        config = package("generic_data")
+        steps = next(s["then"] for s in config["script"] if s["id"] == "apply_config_change")
+        refresh = steps[0]["if"]["then"]
+        self.assertIn("_charging_basic_data).update()", refresh[0]["lambda"])
+        self.assertEqual(refresh[1]["wait_until"]["timeout"], "5s")
+        self.assertIn("basic.fresh", refresh[1]["wait_until"]["condition"]["lambda"])
+        self.assertEqual(steps[1]["if"]["then"], [
+            {"lambda": "config_change().finish();"}, {"script.stop": "apply_config_change"}])
+        self.assertIn("g.begin_read()", steps[2]["lambda"])
