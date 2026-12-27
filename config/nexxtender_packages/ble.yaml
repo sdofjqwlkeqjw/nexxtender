@@ -17,10 +17,41 @@ esphome:
       - lambda: |-
           // The YAML disconnect trigger has no reason argument.
           struct ChargerEvents final : esphome::ble_client::BLEClientNode {
+            bool basic_raw_logged = false;
             void gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t,
                                      esp_ble_gattc_cb_param_t *param) override {
-              if (event == ESP_GATTC_SEARCH_CMPL_EVT)
+              if (event == ESP_GATTC_SEARCH_CMPL_EVT) {
                 node_state = esphome::esp32_ble_tracker::ClientState::ESTABLISHED;
+                basic_raw_logged = false;
+              }
+              const uint16_t basic_handle = id(${device_name}_charging_basic_data).handle;
+              if (basic_handle && event == ESP_GATTC_REG_FOR_NOTIFY_EVT &&
+                  param->reg_for_notify.handle == basic_handle) {
+                auto *chr = parent()->get_characteristic(basic_handle);
+                ESP_LOGI("charger_basic", "Basic registration: handle=0x%04x properties=0x%02x status=%u",
+                         unsigned(basic_handle), chr ? unsigned(chr->properties) : 0U,
+                         unsigned(param->reg_for_notify.status));
+              }
+              if (basic_handle && event == ESP_GATTC_READ_CHAR_EVT && param->read.handle == basic_handle) {
+                ESP_LOGI("charger_basic", "Basic read: status=%u len=%u",
+                         unsigned(param->read.status), unsigned(param->read.value_len));
+                if (param->read.status == ESP_GATT_OK && param->read.value_len) {
+                  ESP_LOGI("charger_basic", "Basic read raw: %s",
+                           format_hex_pretty(param->read.value, param->read.value_len).c_str());
+                  id(handle_basic_packet).execute(std::string(reinterpret_cast<const char *>(param->read.value),
+                                                               param->read.value_len));
+                }
+              }
+              if (basic_handle && event == ESP_GATTC_NOTIFY_EVT && param->notify.handle == basic_handle) {
+                if (!basic_raw_logged && param->notify.value_len) {
+                  basic_raw_logged = true;
+                  ESP_LOGI("charger_basic", "Basic notification raw: %s",
+                           format_hex_pretty(param->notify.value, param->notify.value_len).c_str());
+                }
+                if (param->notify.value_len)
+                  id(handle_basic_packet).execute(std::string(reinterpret_cast<const char *>(param->notify.value),
+                                                               param->notify.value_len));
+              }
               // Capture handles only during registration, before ESPHome frees services.
               if (event == ESP_GATTC_REG_FOR_NOTIFY_EVT && param->reg_for_notify.status == ESP_GATT_OK) {
                 const uint16_t h = param->reg_for_notify.handle;
@@ -359,6 +390,10 @@ interval:
           }
           if (m.due(now, m.last_power_poll, 15000U))
             id(${device_name}_charging_advanced_data).update();
+          else if (!m.basic.fresh(now, 45000U) && m.due(now, m.last_basic_poll, 30000U)) {
+            ESP_LOGI("charger_basic", "Polling missing Basic stream");
+            id(${device_name}_charging_basic_data).update();
+          }
           else if (m.due(now, m.last_rssi_poll, 300000U))
             id(charger_ble_rssi).update();
           else if (now - m.since >= 30000U && m.info_index < 4) {
