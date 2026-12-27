@@ -105,6 +105,120 @@ http_request:
   verify_ssl: false
 
 script:
+  # Consume the exact GATT bytes (read or notification), including embedded NULs.
+  - id: handle_basic_packet
+    parameters:
+      x: string
+    then:
+      - lambda: |-
+          // Only a complete, recognised pilot state may authorise a grid update.
+          config_change().unplugged = false;
+          const auto pilot = getByte(x, 3);
+          if (x.size() < 14 || pilot < 'A' || pilot > 'F') {
+            static uint32_t last_rejected = 0;
+            static bool reported = false;
+            if (!reported || millis() - last_rejected >= 30000U) {
+              reported = true;
+              last_rejected = millis();
+              ESP_LOGW("charger_basic", "Rejected Basic packet: len=%u pilot=0x%02x discriminator=0x%02x",
+                       unsigned(x.size()), unsigned(pilot), unsigned(getByte(x, 2)));
+            }
+            return;
+          }
+          if (!charger_monitor().basic.fresh(millis(), 45000U))
+            ESP_LOGI("charger_basic", "Valid Basic packet: len=%u pilot=%c discriminator=%u",
+                     unsigned(x.size()), char(pilot), unsigned(getByte(x, 2)));
+          config_change().unplugged = pilot == 'A' && getByte(x, 2) != 2;
+          charger_monitor().basic.received(millis());
+          logd_x("${device_name}_charging_basic_data", x);
+          
+          // Declare static variables for logging control and status change tracking
+          static int last_status_id = 0;
+          static unsigned long last_log_time = 0;
+          unsigned long now = millis();
+          
+          // Declare variables outside the switch-case block
+          std::string value_string;
+          int value;
+          
+          // Publish the discriminator state
+          switch (getByte(x, 2)) {
+              case 1:
+                  value_string = "Started";
+                  break;
+              case 2:
+                  value_string = "Charging";
+                  break;
+              case 3:
+                  value_string = "Stopped";
+                  break;
+              default:
+                  value_string = "Unknown";
+          }
+          publish_if_changed(id(${charging_basic_id_prefix}_discriminator), value_string);
+          
+          switch (pilot) {
+              case 'B':
+                  value_string = "Plugged";
+                  value = 1;
+                  break;
+              case 'C':
+              case 'D':
+                  value_string = "Charging";
+                  value = 2;
+                  break;
+              case 'F':
+              case 'E':
+                  value_string = "Fault";
+                  value = 3;
+                  break;
+              default:
+                  return;
+              case 'A':
+                  value_string = "Unplugged";
+                  value = 4;
+                  break;
+          }
+          id(g_${charging_basic_id_prefix}_status_id) = value;
+          publish_if_changed(id(${charging_basic_id_prefix}_status), value_string);
+          
+          const bool report = id(g_http_post_enabled) || id(g_mqtt_publish_enabled);
+          if (report && value == 4 && last_status_id != 4 && last_status_id != 0 && id(g_${charging_basic_id_prefix}_energy) > 0) {
+            ESP_LOGI("http_event", "Unplugged with energy > 0: %lu", (unsigned long) id(g_${charging_basic_id_prefix}_energy));
+            id(send_charger_event).execute("UnpluggedSession");
+            int end_time = id(esptime).now().timestamp;
+            int start_time = end_time - id(g_${charging_basic_id_prefix}_seconds);
+            id(send_charging_session).execute(
+              "${friendly_name}",
+              start_time,
+              end_time,
+              id(g_${charging_basic_id_prefix}_seconds),
+              static_cast<float>(id(g_${charging_basic_id_prefix}_energy)) / 1000.0f
+            );
+          }
+          
+          id(g_${charging_basic_id_prefix}_seconds) = getUShort(x, 0);
+          
+          id(g_${charging_basic_id_prefix}_energy) = getInt(x, 8);
+          
+          const int phases = getByte(x, 13);
+          publish_if_changed(id(${charging_basic_id_prefix}_phase_count), phases);
+          
+          if (report && now - last_log_time >= 60000) {
+            last_log_time = now;
+            id(send_charging_status).execute(
+              "${friendly_name}",
+              id(g_${charging_basic_id_prefix}_seconds),
+              static_cast<float>(id(g_${charging_basic_id_prefix}_energy)) / 1000.0f,
+              value_string,
+              phases
+            );
+          }
+          
+          if (id(g_${charging_basic_id_prefix}_status_id) != last_status_id) {
+            last_status_id = id(g_${charging_basic_id_prefix}_status_id);
+            if (report) id(send_charger_event).execute(value_string);
+          }
   - id: send_charger_event
     parameters:
       status_str: string
@@ -313,100 +427,3 @@ text_sensor:
     characteristic_uuid: ${ble_uuid_charging_basic_characteristic}
     notify: true
     update_interval: never
-    on_value:
-      then:
-        lambda: |-
-          config_change().unplugged = x.size() >= 14 && getByte(x, 3) == 'A' && getByte(x, 2) != 2;
-          if (x.size() < 14) { return; }
-          const auto pilot = getByte(x, 3);
-          if (pilot < 'A' || pilot > 'F') return;
-          charger_monitor().basic.received(millis());
-          logd_x("${device_name}_charging_basic_data", x);
-
-          // Declare static variables for logging control and status change tracking
-          static int last_status_id = 0;
-          static unsigned long last_log_time = 0;
-          unsigned long now = millis();
-
-          // Declare variables outside the switch-case block
-          std::string value_string;
-          int value;
-
-          // Publish the discriminator state
-          switch (getByte(x, 2)) {
-              case 1:
-                  value_string = "Started";
-                  break;
-              case 2:
-                  value_string = "Charging";
-                  break;
-              case 3:
-                  value_string = "Stopped";
-                  break;
-              default:
-                  value_string = "Unknown";
-          }
-          publish_if_changed(id(${charging_basic_id_prefix}_discriminator), value_string);
-
-          switch (pilot) {
-              case 'B':
-                  value_string = "Plugged";
-                  value = 1;
-                  break;
-              case 'C':
-              case 'D':
-                  value_string = "Charging";
-                  value = 2;
-                  break;
-              case 'F':
-              case 'E':
-                  value_string = "Fault";
-                  value = 3;
-                  break;
-              default:
-                  return;
-              case 'A':
-                  value_string = "Unplugged";
-                  value = 4;
-                  break;
-          }
-          id(g_${charging_basic_id_prefix}_status_id) = value;
-          publish_if_changed(id(${charging_basic_id_prefix}_status), value_string);
-
-          const bool report = id(g_http_post_enabled) || id(g_mqtt_publish_enabled);
-          if (report && value == 4 && last_status_id != 4 && last_status_id != 0 && id(g_${charging_basic_id_prefix}_energy) > 0) {
-            ESP_LOGI("http_event", "Unplugged with energy > 0: %lu", (unsigned long) id(g_${charging_basic_id_prefix}_energy));
-            id(send_charger_event).execute("UnpluggedSession");
-            int end_time = id(esptime).now().timestamp;
-            int start_time = end_time - id(g_${charging_basic_id_prefix}_seconds);
-            id(send_charging_session).execute(
-              "${friendly_name}",
-              start_time,
-              end_time,
-              id(g_${charging_basic_id_prefix}_seconds),
-              static_cast<float>(id(g_${charging_basic_id_prefix}_energy)) / 1000.0f
-            );
-          }
-
-          id(g_${charging_basic_id_prefix}_seconds) = getUShort(x, 0);
-
-          id(g_${charging_basic_id_prefix}_energy) = getInt(x, 8);
-
-          const int phases = getByte(x, 13);
-          publish_if_changed(id(${charging_basic_id_prefix}_phase_count), phases);
-
-          if (report && now - last_log_time >= 60000) {
-            last_log_time = now;
-            id(send_charging_status).execute(
-              "${friendly_name}",
-              id(g_${charging_basic_id_prefix}_seconds),
-              static_cast<float>(id(g_${charging_basic_id_prefix}_energy)) / 1000.0f,
-              value_string,
-              phases
-            );
-          }
-
-          if (id(g_${charging_basic_id_prefix}_status_id) != last_status_id) {
-            last_status_id = id(g_${charging_basic_id_prefix}_status_id);
-            if (report) id(send_charger_event).execute(value_string);
-          }
