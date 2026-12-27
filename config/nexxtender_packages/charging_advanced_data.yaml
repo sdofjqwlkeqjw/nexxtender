@@ -49,6 +49,8 @@ sensor:
     state_class: total
     device_class: energy
     icon: mdi:transmission-tower
+    filters:
+      - delta: 0.0005
   - platform: template
     name: "${prefix_sensor}${charging_advanced_prefix} Grid Power Consumed"
     id: grid_power_consumed
@@ -56,14 +58,7 @@ sensor:
     device_class: power
     state_class: measurement
     accuracy_decimals: 0
-    lambda: |-
-      if (!charger_monitor().advanced.fresh(millis(), 45000U)) return {};
-      if (!std::isfinite(id(${charging_advanced_id_prefix}_grid_power).state)) return {};
-      if (id(${charging_advanced_id_prefix}_grid_power).state > 0) {
-        return id(${charging_advanced_id_prefix}_grid_power).state;
-      } else {
-        return 0;
-      }
+    update_interval: never
   - platform: template
     name: "${prefix_sensor}${charging_advanced_prefix} Grid Power Produced"
     id: grid_power_produced
@@ -71,14 +66,7 @@ sensor:
     device_class: power
     state_class: measurement
     accuracy_decimals: 0
-    lambda: |-
-      if (!charger_monitor().advanced.fresh(millis(), 45000U)) return {};
-      if (!std::isfinite(id(${charging_advanced_id_prefix}_grid_power).state)) return {};
-      if (id(${charging_advanced_id_prefix}_grid_power).state < 0) {
-        return -id(${charging_advanced_id_prefix}_grid_power).state;  // positive value
-      } else {
-        return 0;
-      }
+    update_interval: never
   - platform: integration
     name: "${prefix_sensor}${charging_advanced_prefix} Grid Energy Consumed"
     sensor: grid_power_consumed
@@ -87,6 +75,8 @@ sensor:
     state_class: total_increasing
     device_class: energy
     icon: mdi:transmission-tower-import
+    filters:
+      - delta: 0.0005
   - platform: integration
     name: "${prefix_sensor}${charging_advanced_prefix} Grid Energy Produced"
     sensor: grid_power_produced
@@ -95,6 +85,8 @@ sensor:
     state_class: total_increasing
     device_class: energy
     icon: mdi:transmission-tower-export
+    filters:
+      - delta: 0.0005
   - platform: template
     name: "${prefix_sensor}Car Power"
     id: ${charging_advanced_id_prefix}_car_power
@@ -156,6 +148,10 @@ text_sensor:
 
           id(g_${charging_advanced_id_prefix}_timestamp) = getInt(x, 0);
           publish_if_changed(id(${charging_advanced_id_prefix}_i_available), getShort(x, 4));
-          // Integrate every real sample, including unchanged grid power.
-          id(${charging_advanced_id_prefix}_grid_power).publish_state(getSignedInt(x, 6));
+          // Feed all three energy integrators from the same real sample.
+          // Repeated power values are intentional: integration needs elapsed time.
+          const auto grid_watts = getSignedInt(x, 6);
+          id(${charging_advanced_id_prefix}_grid_power).publish_state(grid_watts);
+          id(grid_power_consumed).publish_state(grid_watts > 0 ? float(grid_watts) : 0.0f);
+          id(grid_power_produced).publish_state(grid_watts < 0 ? -float(grid_watts) : 0.0f);
           id(${charging_advanced_id_prefix}_car_power).publish_state(getSignedInt(x, 10));
