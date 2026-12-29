@@ -1,0 +1,80 @@
+# Home Assistant add-on with Wi-Fi and one BLE charger, without MQTT.
+# Include this file INSTEAD of wifi.yaml, ha_addon.yaml and mqtt/false.yaml.
+# Keep board settings, electrical limits and charger-specific flags on the node.
+packages:
+  wifi: !include wifi.yaml
+  charger: !include ha_addon.yaml
+  broker: !include mqtt/false.yaml
+
+substitutions:
+  generic_data_update_interval: 30s
+  charging_basic_update_interval: 30s
+  charging_grid_update_interval: 30s
+  charging_car_update_interval: 30s
+  charging_advanced_update_interval: 30s
+  diagnostics_interval: 30s
+
+wifi:
+  power_save_mode: NONE
+  reboot_timeout: 5min
+
+# An authenticated API client can keep the node online even if HA is down.
+# Override locally with 0s for intentionally disconnected deployments.
+api:
+  reboot_timeout: 10min
+  max_connections: 4
+
+esp32_ble:
+  max_connections: 1
+
+esp32_ble_tracker:
+  scan_parameters:
+    interval: 320ms
+    window: 30ms
+    active: true
+
+# Override logger.level locally with DEBUG for connection troubleshooting.
+logger:
+  level: INFO
+  logs:
+    esp32_ble_tracker: INFO
+    esp32_ble_client: INFO
+    sensor: WARN
+    text_sensor: WARN
+
+debug:
+  update_interval: ${diagnostics_interval}
+
+sensor:
+  - platform: uptime
+    id: esp32_uptime
+    name: "ESP32 Uptime"
+    update_interval: ${diagnostics_interval}
+    entity_category: diagnostic
+
+  - platform: wifi_signal
+    id: esp32_wifi_signal
+    name: "ESP32 WiFi Signaal"
+    update_interval: ${diagnostics_interval}
+    entity_category: diagnostic
+
+  - platform: debug
+    free:
+      name: "Vrij RAM"
+      entity_category: diagnostic
+    block:
+      name: "Grootste vrije geheugenblok"
+      entity_category: diagnostic
+    loop_time:
+      name: "Loop tijd"
+      entity_category: diagnostic
+
+text_sensor:
+  - platform: debug
+    reset_reason:
+      name: "Laatste herstartreden"
+      entity_category: diagnostic
+  - platform: version
+    name: "ESPHome Firmwareversie"
+    hide_timestamp: true
+    entity_category: diagnostic
